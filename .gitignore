@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+var/
+*.sqlite*
+*.db*
+*.tar
+*.tar.gz
+*.zip
+test-results/
+.firecrawl/
+sites/
+.study-private/
+*.csv
+!materials/participants_template.csv

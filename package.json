@@ -1,0 +1,22 @@
+{
+  "name": "health-ai-lab",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build-demo.mjs",
+    "demo": "node scripts/demo-server.mjs",
+    "start": "node --env-file-if-exists=.env server/index.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser.mjs"
+  },
+  "dependencies": {
+    "google-auth-library": "11.3.4"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}
