@@ -24,6 +24,8 @@
 
 公开演示通过 Sites 发布。安全源码仓库使用 `main`，本地开发分支为 `codex/health-ai-lab`。提交范围检查排除了密钥、数据库、参与者导出和浏览器测试截图。运行时依赖执行 `npm audit --omit=dev`，报告 0 个已知漏洞。
 
+公网 JavaScript 与 CSS 和验收产物逐字节一致。两个 HTML 响应各带一个 Cloudflare 机器人检测片段，移除该片段后与本地构建一致。未登录浏览器从首页进入前测入口时，网络记录只有同源应用静态文件请求。[Cloudflare JavaScript Detections](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/javascript-detections/)
+
 [公开课堂演示](https://health-ai-lab-demo.myeonghan.chatgpt.site/) · [GitHub 源码仓库](https://github.com/linliqi2021-code/health-ai-lab)
 
 ## 验收边界
