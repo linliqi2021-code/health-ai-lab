@@ -22,11 +22,13 @@
 | U01、U02、U03 | 360、390、768、1440px 完整流程无水平溢出。验证键盘单选、焦点轮廓、原生表单标签、最小触控高度和切换重置。 |
 | D01 | 匿名访问首页、`/demo/`、JavaScript 模块和 CSS 均返回 HTTP 200 且类型正确。浏览器由首页进入演示，切换到 B 组并通过资格筛选进入韩语前测。公开 `/study/pilot`、`/study/main`、`/admin` 和研究 API 返回 404。研究读写与导出使用本机隔离数据库验证。 |
 
-公开演示通过 Sites 发布。安全源码仓库使用 `main`，本地开发分支为 `codex/health-ai-lab`。提交范围检查排除了密钥、数据库、参与者导出和浏览器测试截图。运行时依赖执行 `npm audit --omit=dev`，报告 0 个已知漏洞。
+初版公开演示通过 Sites 发布。源码仓库使用 `main`，本地开发分支为 `codex/health-ai-lab`。提交范围检查排除了密钥、数据库、参与者导出和浏览器测试截图。运行时依赖执行 `npm audit --omit=dev`，报告 0 个已知漏洞。
 
 公网 JavaScript 与 CSS 和验收产物逐字节一致。两个 HTML 响应各带一个 Cloudflare 机器人检测片段，移除该片段后与本地构建一致。未登录浏览器从首页进入前测入口时，网络记录只有同源应用静态文件请求。[Cloudflare JavaScript Detections](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/javascript-detections/)
 
-[公开课堂演示](https://health-ai-lab-demo.myeonghan.chatgpt.site/) · [GitHub 源码仓库](https://github.com/linliqi2021-code/health-ai-lab)
+期末提交版通过 GitHub Pages 发布。未登录浏览器在 1440px 完成 A 组及提供信息路径，在 390px 完成 B 组及拒绝路径。核对了课程与产品标题、JavaScript 文件内容及研究入口隔离。
+
+[期末提交链接](https://linliqi2021-code.github.io/genai-communication-research-health-ai-lab-liogi/) · [GitHub 源码仓库](https://github.com/linliqi2021-code/health-ai-lab)
 
 ## 验收边界
 

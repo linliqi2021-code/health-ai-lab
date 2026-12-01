@@ -2,7 +2,7 @@
 
 Health AI Lab 是韩语在线情境实验。课堂演示可以切换 A/B，两组都走完整流程。研究服务通过匿名邀请接收预测试或正式会话，并由研究者按模式和版本管理及导出。
 
-[公开课堂演示](https://health-ai-lab-demo.myeonghan.chatgpt.site/)
+[期末提交链接 · 생성형 AI와 커뮤니케이션 연구 · Health AI Lab · liogi](https://linliqi2021-code.github.io/genai-communication-research-health-ai-lab-liogi/)
 
 ## 本地启动
 
