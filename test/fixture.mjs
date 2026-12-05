@@ -5,6 +5,7 @@ import { createStudyServer } from '../server/index.mjs'
 import { credential, day } from '../server/storage.mjs'
 
 export const pack = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.json', import.meta.url), 'utf8'))
+export const currentPack = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.1.json', import.meta.url), 'utf8'))
 export const version = 'qa-isolated-v1'
 export const approved = {
   ...pack, release_status: 'approved', stimulus_version: version, questionnaire_version: 'qa-ko-v1'
@@ -17,8 +18,9 @@ export const screening = { consent: 1, age_eligible: 1, ai_experience_eligible: 
 export const pretest = { orientation: 1, privacy_1: 1, privacy_2: 3, privacy_3: 7, ai_frequency: 5, ai_health_experience: 0 }
 export const prs = { prs_1: 1, prs_2: 3, prs_3: 2, prs_4: 4, prs_5: 5, prs_6: 7 }
 export const posttest = { perceived_empathy: 0, realism: 1, competence: 7, sensitivity: 5, age: 18, gender: 'prefer_not_to_say' }
+export const currentPosttest = { ...posttest, scenario_identification: 4 }
 
-export async function fixture({ secure = true, allowEnrollment = true, register = true, assign, dataDir, sessionKey,
+export async function fixture({ secure = true, allowEnrollment = true, register = true, runPack = approved, assign, dataDir, sessionKey,
   now = Date.now, identityProvider, onError = () => {} } = {}) {
   const owned = !dataDir
   const root = dataDir ?? mkdtempSync(join(tmpdir(), 'health-ai-lab-test-'))
@@ -32,7 +34,7 @@ export async function fixture({ secure = true, allowEnrollment = true, register 
   config.origin = secure ? 'https://study.example.test' : base
   const runs = {}
   if (register) for (const mode of ['pilot', 'main']) {
-    runs[mode] = setup.stores[mode].register(approved, settings)
+    runs[mode] = setup.stores[mode].register(runPack, settings)
     setup.stores[mode].setOpen(runs[mode], true)
   }
   return {

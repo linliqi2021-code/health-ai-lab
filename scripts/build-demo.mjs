@@ -1,7 +1,7 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
-const pack = JSON.parse(await readFile(new URL('../materials/stimuli.ko.json', import.meta.url), 'utf8'))
+const { pilot_feedback, ...pack } = JSON.parse(await readFile(new URL('../materials/stimuli.ko.v1.1.json', import.meta.url), 'utf8'))
 const chineseCopy = JSON.parse(await readFile(new URL('../materials/stimuli.zh-CN.demo.json', import.meta.url), 'utf8'))
 const retainedKeys = new Set([
   'locale', 'brand', 'stimulus_version', 'questionnaire_version', 'release_status',

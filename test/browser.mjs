@@ -3,10 +3,11 @@ import { execFileSync } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import { createDemoServer } from '../scripts/demo-server.mjs'
-import { fixture, pack, posttest, pretest, prs, screening, version } from './fixture.mjs'
+import { currentPack, currentPosttest, fixture, pack, posttest, pretest, prs, screening, version } from './fixture.mjs'
 import { exportRows } from '../server/exports.mjs'
 
-const artifactDir = 'test-results'
+const published = process.argv[2]
+const artifactDir = published ? `test-results/${new URL(published).hostname}` : 'test-results'
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true })
 const errors = []
 const stage = (page, expected) => page.locator(`[data-stage="${expected}"]`).waitFor()
@@ -31,11 +32,13 @@ async function assertPart(page, state, width) {
 
 try {
   await mkdir(artifactDir, { recursive: true })
-  execFileSync(process.execPath, ['scripts/build-demo.mjs'])
-  const demo = createDemoServer()
-  await new Promise(resolve => demo.listen(0, '127.0.0.1', resolve))
+  const demo = published ? null : createDemoServer()
+  if (demo) {
+    execFileSync(process.execPath, ['scripts/build-demo.mjs'])
+    await new Promise(resolve => demo.listen(0, '127.0.0.1', resolve))
+  }
   try {
-    const base = `http://127.0.0.1:${demo.address().port}`
+    const base = published ?? `http://127.0.0.1:${demo.address().port}`
     const styles = {}
     for (const width of [360, 390, 768, 1440]) {
       const condition = width === 390 ? 'B' : 'A'
@@ -70,6 +73,8 @@ try {
       await fill(page, pretest)
       await submit(page, 'pretest')
       await assertPart(page, 'scenario', width)
+      assert.equal(await page.locator('.scenario-prompt p').innerText(), currentPack.scenario_prompt)
+      assert.equal(await page.locator('main .notice').first().getAttribute('class'), 'notice scenario-prompt')
       assert.equal(await page.locator('tbody tr').count(), 4)
       await use(page, 'scenario')
       await assertPart(page, 'chat_first_ready', width)
@@ -107,24 +112,39 @@ try {
       await use(page, 'first_continue')
       await assertPart(page, 'prs', width)
       assert.equal(await page.locator('fieldset').count(), 6)
+      assert.equal(await page.locator('[name="scenario_identification"]').count(), 0)
       await fill(page, prs)
       await submit(page, 'prs')
       await assertPart(page, 'chat_followup', width)
+      assert.deepEqual(await page.locator('.disclosure-instructions p').allTextContents(), currentPack.disclosure_hint.split('\n\n'))
       assert.equal(await page.locator('[data-form="disclosure"] button').isDisabled(), true)
       assert.equal(await page.locator(':checked').count(), 0)
-      const disclosure = width === 390 ? 0 : 1
+      const style = await page.locator('.disclosure .choice').evaluateAll(options => options.map(option => {
+        const css = getComputedStyle(option)
+        return [option.offsetWidth, option.offsetHeight, css.color, css.backgroundColor, css.fontSize]
+      }))
+      assert.deepEqual(style[0], style[1])
+      assert.equal(await page.locator('[name="scenario_identification"]').count(), 0)
+      const disclosure = [360, 390].includes(width) ? 0 : 1
       await fill(page, { disclosure_choice: 1 - disclosure })
       await stage(page, 'chat_followup')
       await fill(page, { disclosure_choice: disclosure })
       await submit(page, 'disclosure')
       await assertPart(page, 'posttest', width)
-      assert.equal(await page.locator('fieldset, input[type=number]').count(), 6)
-      await fill(page, { ...posttest, age: 17 })
-      await submit(page, 'posttest')
-      await stage(page, 'posttest')
+      assert.equal(await page.locator('fieldset, input[type=number]').count(), 7)
+      assert.equal(await page.locator('[name="scenario_identification"]').count(), 7)
+      assert.equal(await page.locator('[name="scenario_identification"]:checked').count(), 0)
+      assert.match(await page.locator('label').filter({ has: page.locator('[name="scenario_identification"][value="4"]') }).innerText(), /보통이다/)
       await fill(page, posttest)
       await submit(page, 'posttest')
+      await stage(page, 'posttest')
+      await fill(page, { ...currentPosttest, age: 17 })
+      await submit(page, 'posttest')
+      await stage(page, 'posttest')
+      await fill(page, currentPosttest)
+      await submit(page, 'posttest')
       await assertPart(page, 'completed', width)
+      assert.equal(await page.locator('textarea').count(), 0)
       assert.match(await page.locator('main h1').innerText(), /완료/)
       assert.equal(await page.locator('.demo-strip').isVisible(), true)
       await use(page, 'reset')
@@ -136,13 +156,16 @@ try {
       assert.equal(await page.getByRole('dialog').isVisible(), false)
       assert.deepEqual(unexpected, [])
       await page.close()
-      console.log(`PASS F06/F07/U01/U02/U03 — ${width}px, complete demo and keyboard checks`)
+      const completedCondition = width === 1440 ? 'B' : condition
+      console.log(`PASS ${width}px condition ${completedCondition}, disclosure ${disclosure}, full demo`)
     }
   } finally {
-    await new Promise(resolve => demo.close(resolve))
+    if (demo) await new Promise(resolve => demo.close(resolve))
   }
 
-  const f = await fixture({ secure: false, assign: () => 'A' })
+  const f = await fixture({ secure: false, assign: () => 'A', runPack: {
+    ...currentPack, release_status: 'approved', stimulus_version: version, questionnaire_version: 'qa-ko-v11'
+  } })
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
     page.on('pageerror', error => errors.push(error.message))
@@ -182,18 +205,26 @@ try {
     await stage(page, 'posttest')
     const route = '**/api/study/pilot/posttest'
     await page.route(route, request => request.abort('internetdisconnected'))
-    await fill(page, posttest)
+    await fill(page, currentPosttest)
     await submit(page, 'posttest')
     await page.locator('[data-action="retry"]').waitFor()
     await stage(page, 'posttest')
     assert.equal(exportRows(f.stores.pilot, version, false)[0].status, 'in_progress')
     await page.unroute(route)
     await use(page, 'retry')
+    await stage(page, 'pilot_feedback')
+    await page.reload()
+    await stage(page, 'pilot_feedback')
+    await fit(page)
+    assert.ok(await page.getByText(currentPack.pilot_feedback.question, { exact: true }).isVisible())
+    await page.locator('textarea').fill('가상 환자의 상황을 생각했습니다.')
+    await submit(page, 'pilot_feedback')
     await stage(page, 'completed')
     await page.reload()
     await stage(page, 'completed')
     const row = exportRows(f.stores.pilot, version, false)[0]
-    assert.deepEqual([row.disclosure_choice, row.perceived_empathy, row.status], [0, 0, 'completed'])
+    assert.deepEqual([row.disclosure_choice, row.perceived_empathy, row.scenario_identification, row.pilot_disclosure_reason, row.status],
+      [0, 0, 4, '가상 환자의 상황을 생각했습니다.', 'completed'])
     await page.close()
     console.log('PASS F04/F09/F12/S04 — browser study refreshes and offline submit recovery against a temporary database')
   } finally {

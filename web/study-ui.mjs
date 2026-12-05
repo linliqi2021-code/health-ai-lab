@@ -1,4 +1,4 @@
-import { choices, validAnswers } from './flow.mjs'
+import { choices, pilotFeedbackLimit, validAnswers } from './flow.mjs'
 
 export const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -26,7 +26,7 @@ const koreanChrome = {
 }
 const progress = {
   screening: 0, pretest: 1, scenario: 2, chat_first_ready: 3, chat_first_pending: 3,
-  prs: 4, chat_followup: 5, posttest: 6, completed: 7
+  prs: 4, chat_followup: 5, posttest: 6, pilot_feedback: 6, completed: 7
 }
 const button = (label, action, kind = 'primary', disabled = false) =>
   `<button type="button" class="button ${kind}" data-action="${action}" ${disabled ? 'disabled' : ''}>${e(label)}</button>`
@@ -83,7 +83,7 @@ function chat(view, chrome) {
     ? `<div class="actions">${button(ui.next, 'first_continue')}</div>` : ''
   const second = !followup ? '' : `<article class="chat-ai followup"><header>${mark}<strong>Health AI</strong></header>
     <div class="ai-text">${paragraphs(view.followup)}</div></article>
-    <section class="composer second"><p class="muted">${e(view.hint)}</p><form data-form="disclosure">
+    <section class="composer second"><div class="muted disclosure-instructions">${paragraphs(view.hint)}</div><form data-form="disclosure">
       ${questionMarkup(view.questions[0], chrome)}${submit(ui.send, true)}</form></section>`
   return `<div class="chat-title">${mark}${heading('Health AI')}${followup ? `<span class="muted">${e(chrome.stages.chat_followup)}</span>` : ''}</div>
     <div class="conversation" aria-label="${e(chrome.conversation)}">${history}${second}</div>${composer}${next}`
@@ -92,14 +92,20 @@ function chat(view, chrome) {
 function stageMarkup(view, chrome) {
   const { stage, ui } = view
   if (stage.startsWith('chat_')) return chat(view, chrome)
-  const title = heading(chrome.stages[stage])
+  const title = heading(view.feedback?.title ?? chrome.stages[stage])
   if (stage === 'screening') return `${title}<section class="notice">${paragraphs(view.notice)}</section>${questionnaire(view, chrome, 'start', ui.start)}`
   if (stage === 'pretest' || stage === 'prs' || stage === 'posttest') {
     const intro = view.intro ? `<p class="intro">${e(view.intro)}</p>` : ''
     return `${title}${intro}${questionnaire(view, chrome, stage, stage === 'posttest' ? ui.submit : ui.next)}`
   }
-  if (stage === 'scenario') return `${title}<div class="notice">${paragraphs(view.scenario)}</div>
+  if (stage === 'scenario') return `${title}${view.scenarioPrompt ? `<div class="notice scenario-prompt">${paragraphs(view.scenarioPrompt)}</div>` : ''}
+    <div class="notice">${paragraphs(view.scenario)}</div>
     ${reportSheet(view.report, chrome, true)}<div class="actions">${button(ui.start_chat, 'scenario')}</div>`
+  if (stage === 'pilot_feedback') return `${title}<form data-form="pilot_feedback"><div class="question">
+    <label for="pilot-reason">${e(view.feedback.question)}</label>
+    <p class="muted" id="pilot-note">${e(view.feedback.note)}</p>
+    <textarea id="pilot-reason" name="pilot_disclosure_reason" maxlength="${pilotFeedbackLimit}" rows="4" aria-describedby="pilot-note" autocomplete="off"></textarea>
+    </div>${submit(ui.next)}</form>`
   if (stage === 'completed') return `<section class="terminal completed">${mark}${heading(ui.complete)}${paragraphs(view.debrief)}</section>`
   return `<section class="terminal">${title}${ui[stage] ? `<p>${e(ui[stage])}</p>` : ''}</section>`
 }
@@ -197,7 +203,7 @@ export function mountStudy(root, adapter) {
     busy = true
     status('saving')
     const before = view.stage
-    const inputs = Array.from(root.querySelectorAll('button, input')).filter(input => !input.disabled)
+    const inputs = Array.from(root.querySelectorAll('button, input, textarea')).filter(input => !input.disabled)
     for (const input of inputs) input.disabled = true
     try {
       view = await adapter.action(action, values)
@@ -224,6 +230,10 @@ export function mountStudy(root, adapter) {
     event.preventDefault()
     if (busy) return
     const action = event.target.dataset.form
+    if (action === 'pilot_feedback') {
+      const reason = new FormData(event.target).get('pilot_disclosure_reason').trim()
+      return send(action, reason ? { pilot_disclosure_reason: reason } : {})
+    }
     const values = formAnswers(event.target, view.questions)
     if (!validAnswers(view.questions, values, view.scales)) return status('required')
     send(action, values)

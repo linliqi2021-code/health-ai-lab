@@ -121,12 +121,13 @@ if (isHome) {
   })
   renderHome()
 } else {
-  let demo = { ...pristine, ...history.state?.demo }
+  const previous = history.state?.stimulusVersion === korean.stimulus_version ? history.state.demo : undefined
+  let demo = { ...pristine, ...previous }
   const snapshot = () => {
     const { pack } = locales[language]
     return stageContent(pack, demo.stage, demo.condition, pack.notice, demo)
   }
-  const save = () => history.replaceState({ demo }, '')
+  const save = () => history.replaceState({ demo, stimulusVersion: korean.stimulus_version }, '')
 
   mountStudy(root, {
     initial: snapshot(), condition: demo.condition, chrome: locales[language].chrome, languageButtons,

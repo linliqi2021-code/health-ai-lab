@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, readFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import { createDemoServer } from '../scripts/demo-server.mjs'
-import { pack, posttest, pretest, prs, screening } from './fixture.mjs'
+import { currentPosttest, pack, pretest, prs, screening } from './fixture.mjs'
 
 const chinese = JSON.parse(await readFile(new URL('../materials/stimuli.zh-CN.demo.json', import.meta.url), 'utf8'))
 let server
@@ -126,7 +126,7 @@ try {
       await stage('posttest')
       assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN')
       assert.equal(await page.locator(`[data-action="condition-${condition}"]`).getAttribute('aria-pressed'), 'true')
-      await check({ ...posttest, age: 128 })
+      await check({ ...currentPosttest, age: 128 })
       await language('ko')
       assert.equal(await page.locator('#age').inputValue(), '128')
       assert.ok(await radio('perceived_empathy', 0).isChecked())

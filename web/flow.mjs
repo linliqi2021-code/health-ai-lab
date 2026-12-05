@@ -1,7 +1,9 @@
 export const stages = [
   'screening', 'pretest', 'scenario', 'chat_first_ready', 'chat_first_pending',
-  'prs', 'chat_followup', 'posttest', 'completed'
+  'prs', 'chat_followup', 'posttest', 'pilot_feedback', 'completed'
 ]
+
+export const pilotFeedbackLimit = 500
 
 export const transitions = {
   pretest: ['pretest', 'scenario'],
@@ -12,7 +14,8 @@ export const transitions = {
   prs: ['prs', 'chat_followup'],
   followup_visible: ['chat_followup', 'chat_followup'],
   disclosure: ['chat_followup', 'posttest'],
-  posttest: ['posttest', 'completed']
+  posttest: ['posttest', 'completed'],
+  pilot_feedback: ['pilot_feedback', 'completed']
 }
 
 export function choices(question, scales) {
@@ -56,7 +59,7 @@ export function stageContent(pack, stage, condition, consentNotice = pack.notice
     ...content, intro: pack.pretest_intro, descriptions: pack.orientation_description,
     questions: pack.pretest, scales: { orientation7: pack.scales.orientation7, agreement7: pack.scales.agreement7 }
   }
-  if (stage === 'scenario') return { ...content, scenario: pack.scenario, report: pack.report }
+  if (stage === 'scenario') return { ...content, scenarioPrompt: pack.scenario_prompt, scenario: pack.scenario, report: pack.report }
   if (stage === 'chat_first_ready') return { ...content, report: pack.report, user: pack.first_user_message }
   if (stage === 'chat_first_pending' || stage === 'chat_followup') {
     Object.assign(content, {
@@ -74,9 +77,11 @@ export function stageContent(pack, stage, condition, consentNotice = pack.notice
   if (stage === 'posttest') Object.assign(content, {
     questions: pack.posttest, scales: {
       agreement7: pack.scales.agreement7, empathy11: pack.scales.empathy11,
-      realism5: pack.scales.realism5, sensitivity5: pack.scales.sensitivity5
+      realism5: pack.scales.realism5, sensitivity5: pack.scales.sensitivity5,
+      scenario_agreement7: pack.scales.scenario_agreement7
     }
   })
+  if (stage === 'pilot_feedback') content.feedback = pack.pilot_feedback
   if (stage === 'completed') content.debrief = pack.debrief
   return content
 }

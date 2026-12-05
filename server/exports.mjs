@@ -10,7 +10,7 @@ const times = {
   first_question_sent: 'first_question_sent_at', first_response_started: 'first_response_started_at',
   first_response_visible: 'first_response_finished_at', prs_submitted: 'prs_submitted_at',
   followup_sent: 'followup_sent_at', followup_visible: 'followup_visible_at',
-  disclosure_submitted: 'disclosure_submitted_at', posttest_submitted: 'completed_at'
+  disclosure_submitted: 'disclosure_submitted_at'
 }
 const privacy = ['privacy_1', 'privacy_2', 'privacy_3']
 const prs = Array.from({ length: 6 }, (_, index) => `prs_${index + 1}`)
@@ -44,7 +44,8 @@ export function summary(store, version, status) {
     created_at: row.created_at, withdrawn_at: row.withdrawn_at,
     disclosure_choice: JSON.parse(row.answers).disclosure_choice ?? null,
     completed_at: store.db.prepare(`SELECT server_received_at FROM events WHERE participant_id=?
-      AND event_type='posttest_submitted'`).get(row.participant_id)?.server_received_at ?? null
+      AND stage='completed' AND event_type IN ('posttest_submitted','pilot_feedback_submitted')`)
+      .get(row.participant_id)?.server_received_at ?? null
   })) }
 }
 
@@ -60,10 +61,14 @@ export function exportRows(store, version, eventLog) {
     const timestamps = {}
     for (const event of events.all(row.participant_id)) {
       if (Object.hasOwn(times, event.event_type)) timestamps[times[event.event_type]] = event.server_received_at
+      if (event.stage === 'completed' && ['posttest_submitted', 'pilot_feedback_submitted'].includes(event.event_type)) {
+        timestamps.completed_at = event.server_received_at
+      }
     }
     const latency = Date.parse(timestamps.disclosure_submitted_at) - Date.parse(timestamps.followup_visible_at)
     return {
       ...row, ...answers, ...timestamps, study_mode: store.mode,
+      pilot_disclosure_reason: store.mode === 'pilot' ? answers.pilot_disclosure_reason : null,
       consent: 1, age_eligible: 1, ai_experience_eligible: 1, korean_eligible: 1,
       privacy_mean: mean(answers, privacy), prs_mean: mean(answers, prs),
       prs_understanding_mean: mean(answers, prs.slice(0, 2)),

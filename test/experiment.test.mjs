@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { createDemoServer } from '../scripts/demo-server.mjs'
 import { loadConfig } from '../server/config.mjs'
 import { csv, exportRows, participantColumns, summary } from '../server/exports.mjs'
-import { fixture, pack, posttest, pretest, prs, screening, settings, version } from './fixture.mjs'
+import { StudyStore } from '../server/storage.mjs'
+import { currentPack, currentPosttest, fixture, pack, posttest, pretest, prs, screening, settings, version } from './fixture.mjs'
 
 const query = `?mode=pilot&version=${version}`
 const endpoint = (mode, action) => `/api/study/${mode}/${action}`
@@ -236,4 +238,119 @@ test('F13/S05 — default closed gates and independent demo assets', async t => 
     assert.equal((await fetch(base + path)).status, 404)
   }
   for (const store of Object.values(f.stores)) assert.equal(summary(store, '', '').rows.length, 0)
+})
+
+test('v1.1 runs all four paths, locks feedback to pilot, and exports both new fields', async t => {
+  const assignments = ['A', 'A', 'B', 'B', 'A', 'B']
+  let now = Date.UTC(2026, 11, 6)
+  const currentVersion = 'qa-isolated-v11'
+  const runPack = { ...currentPack, release_status: 'approved', stimulus_version: currentVersion, questionnaire_version: 'qa-ko-v11' }
+  const f = await fixture({ runPack, assign: () => assignments.shift(), now: () => now })
+  t.after(() => f.close())
+
+  async function reachPosttest(mode, choice) {
+    const session = cookie(await start(f, f.invite(mode), mode))
+    const scenario = await check(send(f, 'pretest', pretest, session, mode))
+    assert.equal(scenario.scenarioPrompt, currentPack.scenario_prompt)
+    assert.deepEqual(scenario.report, pack.report)
+    await advance(f, session, [['scenario', {}], ['first', {}], ['first_visible', {}], ['first_continue', {}]], mode)
+    await check(send(f, 'disclosure', { disclosure_choice: choice }, session, mode), 409)
+    await check(send(f, 'posttest', currentPosttest, session, mode), 409)
+    const followup = await check(send(f, 'prs', prs, session, mode))
+    assert.equal(followup.hint, currentPack.disclosure_hint)
+    assert.deepEqual(followup.questions, [pack.disclosure])
+    await check(send(f, 'followup_visible', {}, session, mode))
+    await check(send(f, 'disclosure', {}, session, mode), 422)
+    const before = exportRows(f.stores[mode], currentVersion, false).find(row => row.stage === 'chat_followup')
+    assert.equal(before.disclosure_choice, undefined)
+    assert.equal(before.scenario_identification, undefined)
+    const post = await check(send(f, 'disclosure', { disclosure_choice: choice }, session, mode))
+    assert.equal(post.stage, 'posttest')
+    assert.equal(post.questions[2].id, 'scenario_identification')
+    assert.equal(post.scales.scenario_agreement7[4], '보통이다')
+    assert.equal(post.scales.agreement7[4], pack.scales.agreement7[4])
+    return session
+  }
+
+  for (const [condition, choice, rating] of [['A', 1, 1], ['A', 0, 7], ['B', 1, 7], ['B', 0, 1]]) {
+    now += 1000
+    const session = await reachPosttest('main', choice)
+    await check(send(f, 'posttest', posttest, session, 'main'), 422)
+    await check(send(f, 'posttest', { ...currentPosttest, scenario_identification: 0 }, session, 'main'), 422)
+    await check(send(f, 'posttest', { ...currentPosttest, pilot_disclosure_reason: 'test' }, session, 'main'), 422)
+    await check(send(f, 'pilot_feedback', { pilot_disclosure_reason: 'test' }, session, 'main'), 409)
+    const completed = await check(send(f, 'posttest', { ...currentPosttest, scenario_identification: rating }, session, 'main'))
+    assert.equal(completed.stage, 'completed')
+    assert.equal(Object.hasOwn(completed, 'feedback'), false)
+    const row = exportRows(f.stores.main, currentVersion, false).at(-1)
+    const cells = csv(participantColumns, [row]).split('\r\n')[1].split(',')
+    assert.deepEqual([row.condition, row.disclosure_choice, row.scenario_identification], [condition, choice, rating])
+    assert.deepEqual(cells.slice(-2), [String(rating), ''])
+    console.log(`PASS server main condition ${condition}, disclosure ${choice}`)
+  }
+
+  for (const choice of [1, 0]) {
+    now += 1000
+    const session = await reachPosttest('pilot', choice)
+    await check(send(f, 'pilot_feedback', {}, session), 409)
+    const feedback = await check(send(f, 'posttest', currentPosttest, session))
+    assert.equal(feedback.stage, 'pilot_feedback')
+    assert.deepEqual(feedback.feedback, currentPack.pilot_feedback)
+    assert.deepEqual(await check(get(f, endpoint('pilot', 'session'), session)), feedback)
+    const waiting = exportRows(f.stores.pilot, currentVersion, false).at(-1)
+    assert.equal(waiting.status, 'in_progress')
+    assert.equal(waiting.completed_at, undefined)
+    await check(send(f, 'pilot_feedback', { pilot_disclosure_reason: 'a'.repeat(501) }, session), 422)
+    await check(send(f, 'pilot_feedback', { pilot_disclosure_reason: false }, session), 422)
+    const reason = '=가상 환자를 떠올렸습니다, 실제 정보는 쓰지 않았습니다.'
+    const answers = choice ? { pilot_disclosure_reason: reason } : {}
+    now += 250
+    await advance(f, session, [['pilot_feedback', answers], ['pilot_feedback', answers]])
+    const row = exportRows(f.stores.pilot, currentVersion, false).at(-1)
+    assert.equal(row.completed_at, new Date(now).toISOString())
+    assert.equal(row.pilot_disclosure_reason, choice ? reason : undefined)
+    assert.ok(csv(participantColumns, [row]).split('\r\n')[1].endsWith(choice ? `,"'${reason}"` : ','))
+    const events = exportRows(f.stores.pilot, currentVersion, true).filter(event => event.participant_id === row.participant_id)
+    assert.equal(events.filter(event => event.event_type === 'pilot_feedback_submitted').length, 1)
+  }
+})
+
+test('SQLite study v1 migration preserves active sessions, relationships, and blank legacy fields', t => {
+  const root = mkdtempSync(join(tmpdir(), 'health-ai-lab-v1-migration-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, 'pilot.sqlite')
+  const old = new DatabaseSync(file)
+  old.exec(readFileSync(new URL('../server/001-study.sql', import.meta.url), 'utf8'))
+  old.exec('PRAGMA user_version = 1')
+  old.prepare('INSERT INTO store_identity VALUES (1,?)').run('pilot')
+  old.prepare('INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
+    'legacy-run', pack.stimulus_version, pack.questionnaire_version, 'instant-v1', settings.consent_version,
+    JSON.stringify(pack), settings.consent_notice, settings.approval_ref, settings.withdrawal_policy, 20, 0
+  )
+  old.prepare('INSERT INTO participants VALUES (?,?,?,?,?,?,?,?,?,?)').run(
+    'legacy-id', 'legacy-run', 'posttest', 'in_progress', 'B', '{"disclosure_choice":0}', 'existing-hash', 1600000000, 'created', null
+  )
+  old.prepare('INSERT INTO invites VALUES (?,?,?,?)').run('invite-hash', 'legacy-run', 1700000000, 'legacy-id')
+  old.prepare('INSERT INTO events VALUES (?,?,?,?,?)').run('legacy-event', 'legacy-id', 'disclosure_submitted', 'posttest', 'sent')
+  old.prepare('INSERT INTO receipts VALUES (?,?,?,?)').run('legacy-id', 'disclosure', 'legacy-request', 'legacy-digest')
+  old.close()
+
+  const store = new StudyStore(file, 'pilot', 'test-only-key')
+  try {
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 2)
+    assert.equal(store.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1)
+    assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), [])
+    assert.equal(store.db.prepare('SELECT request_key FROM receipts').get().request_key, 'legacy-request')
+    assert.equal(store.db.prepare('SELECT participant_id FROM invites').get().participant_id, 'legacy-id')
+    const participant = store.participant('legacy-id')
+    assert.equal(participant.session_hash, 'existing-hash')
+    assert.equal(store.view(participant).questions.length, 6)
+    const row = exportRows(store, pack.stimulus_version, false)[0]
+    assert.equal(row.disclosure_choice, 0)
+    assert.equal(row.scenario_identification, undefined)
+    assert.equal(row.pilot_disclosure_reason, undefined)
+    assert.ok(csv(participantColumns, [row]).split('\r\n')[1].endsWith(',,,'))
+  } finally {
+    store.db.close()
+  }
 })

@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID } from 'node
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { screenOutcome, stageContent, transitions, validAnswers } from '../web/flow.mjs'
+import { pilotFeedbackLimit, screenOutcome, stageContent, transitions, validAnswers } from '../web/flow.mjs'
 
 export const presentationVersion = 'instant-v1'
 export const day = 86_400_000
@@ -22,19 +22,27 @@ const eventsFor = {
   pretest: ['pretest_submitted', 'condition_assigned'], scenario: ['scenario_continue'],
   first: ['first_question_sent', 'first_response_started'], first_visible: ['first_response_visible'],
   prs: ['prs_submitted', 'followup_sent'], followup_visible: ['followup_visible'],
-  disclosure: ['disclosure_submitted'], posttest: ['posttest_submitted'], first_continue: []
+  disclosure: ['disclosure_submitted'], posttest: ['posttest_submitted'], first_continue: [],
+  pilot_feedback: ['pilot_feedback_submitted']
 }
 
-function database(file, migration) {
+function database(file, migrations) {
   const db = new DatabaseSync(file)
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON')
   try {
+    if (migrations.length > 1) db.exec('PRAGMA foreign_keys = OFF')
     transaction(db, () => {
-      if (db.prepare('PRAGMA user_version').get().user_version !== 0) return
-      db.exec(readFileSync(new URL(migration, import.meta.url), 'utf8'))
-      db.exec('PRAGMA user_version = 1')
+      const version = db.prepare('PRAGMA user_version').get().user_version
+      if (version > migrations.length) throw new Error('Unsupported database version')
+      for (const migration of migrations.slice(version)) {
+        db.exec(readFileSync(new URL(migration, import.meta.url), 'utf8'))
+      }
+      if (version !== migrations.length) {
+        if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Database migration broke referential integrity')
+        db.exec(`PRAGMA user_version = ${migrations.length}`)
+      }
     })
-    if (db.prepare('PRAGMA user_version').get().user_version !== 1) throw new Error('Unsupported database version')
+    db.exec('PRAGMA foreign_keys = ON')
     return db
   } catch (error) {
     db.close()
@@ -69,11 +77,21 @@ export function databasePaths(root) {
   return Object.fromEntries(['pilot', 'main', 'admin'].map((name, index) => [name, files[index]]))
 }
 
-export const openAdmin = file => database(file, './001-admin.sql')
+export const openAdmin = file => database(file, ['./001-admin.sql'])
+
+function pilotAnswers(values) {
+  if (blank(values)) return {}
+  const reason = values.pilot_disclosure_reason
+  if (Object.keys(values).length !== 1 || typeof reason !== 'string' || reason.length > pilotFeedbackLimit ||
+      /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(reason)) {
+    throw new HttpError(422, 'invalid_answers')
+  }
+  return reason.trim() ? { pilot_disclosure_reason: reason.trim() } : {}
+}
 
 export class StudyStore {
   constructor(file, mode, sessionKey, { now = Date.now, assign = () => randomInt(2) ? 'B' : 'A' } = {}) {
-    this.db = database(file, './001-study.sql')
+    this.db = database(file, ['./001-study.sql', './002-study.sql'])
     this.mode = mode
     this.sessionKey = sessionKey
     this.now = now
@@ -230,9 +248,15 @@ export class StudyStore {
         this.db.prepare('INSERT INTO withdrawal_receipts VALUES (?,?)').run(withdrawalHash, this.now() + 10 * 60_000)
         return stageContent(pack, 'withdrawn')
       }
-      const [from, to] = transitions[action]
+      const [from, next] = transitions[action]
+      const hasPilotFeedback = this.mode === 'pilot' && Boolean(pack.pilot_feedback)
+      if (action === 'pilot_feedback') {
+        if (!hasPilotFeedback) throw new HttpError(409, 'wrong_stage')
+        values = pilotAnswers(values)
+      }
+      const to = action === 'posttest' && hasPilotFeedback ? 'pilot_feedback' : next
       const questions = action === 'disclosure' ? [pack.disclosure] : pack[action]
-      if (Array.isArray(questions) ? !validAnswers(questions, values, pack.scales) : !blank(values)) {
+      if (action !== 'pilot_feedback' && (Array.isArray(questions) ? !validAnswers(questions, values, pack.scales) : !blank(values))) {
         throw new HttpError(422, 'invalid_answers')
       }
       const digest = hash(JSON.stringify(Object.entries(values).sort(([a], [b]) => a.localeCompare(b))))
@@ -247,7 +271,7 @@ export class StudyStore {
           (action === 'disclosure' && !this.hasEvent(id, 'followup_visible'))) throw new HttpError(409, 'wrong_stage')
       const answers = JSON.stringify({ ...JSON.parse(p.answers), ...values })
       const condition = action === 'pretest' ? this.assign() : p.condition
-      const status = action === 'posttest' ? 'completed' : 'in_progress'
+      const status = to === 'completed' ? 'completed' : 'in_progress'
       this.db.prepare('UPDATE participants SET stage=?,status=?,condition=?,answers=? WHERE participant_id=?')
         .run(to, status, condition, answers, id)
       for (const event of eventsFor[action]) this.record(id, event, to, time)

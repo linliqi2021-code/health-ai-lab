@@ -3,12 +3,16 @@ import { loadConfig, modes, uuidPattern, versionPattern } from '../server/config
 import { databasePaths, StudyStore } from '../server/storage.mjs'
 import { choices } from '../web/flow.mjs'
 
-function loadRun(path) {
+function loadRun(path, mode) {
   const settings = JSON.parse(readFileSync(path, 'utf8'))
   if (!['stimulus_file', 'consent_version', 'consent_notice', 'approval_ref', 'withdrawal_policy', 'target']
     .every(field => Object.hasOwn(settings, field))) throw new Error('Run configuration is incomplete')
   const pack = JSON.parse(readFileSync(settings.stimulus_file, 'utf8'))
-  const candidate = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.json', import.meta.url), 'utf8'))
+  const legacy = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.json', import.meta.url), 'utf8'))
+  const current = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.1.json', import.meta.url), 'utf8'))
+  const revised = Object.hasOwn(pack, 'scenario_prompt') || Object.hasOwn(pack, 'pilot_feedback') ||
+    pack.posttest?.some?.(question => question.id === 'scenario_identification')
+  const candidate = revised ? current : legacy
   if (pack.locale !== 'ko-KR' || !versionPattern.test(pack.stimulus_version) ||
       !versionPattern.test(pack.questionnaire_version) || !versionPattern.test(settings.consent_version) ||
       typeof settings.consent_notice !== 'string' || settings.consent_notice.trim().length === 0 ||
@@ -17,11 +21,17 @@ function loadRun(path) {
       !Number.isSafeInteger(settings.target) || settings.target < 1 ||
       !['development_only', 'approved'].includes(pack.release_status)) throw new Error('Invalid run configuration')
   if (pack.release_status === 'approved' && (
-    pack.stimulus_version === candidate.stimulus_version ||
-    pack.questionnaire_version === candidate.questionnaire_version ||
+    [legacy.stimulus_version, current.stimulus_version].includes(pack.stimulus_version) ||
+    [legacy.questionnaire_version, current.questionnaire_version].includes(pack.questionnaire_version) ||
     [candidate.notice, pack.notice].includes(settings.consent_notice) ||
     /candidate|example|placeholder/i.test(settings.consent_version)
   )) throw new Error('Recruitment requires researcher-approved versioned materials and consent')
+  if (revised && (typeof pack.scenario_prompt !== 'string' || !pack.scenario_prompt.trim() ||
+      (mode === 'pilot' && !pack.pilot_feedback))) throw new Error('Incomplete v1.1 study materials')
+  if (pack.pilot_feedback && ['title', 'question', 'note'].some(key =>
+    typeof pack.pilot_feedback[key] !== 'string' || !pack.pilot_feedback[key].trim())) {
+    throw new Error('Incomplete pilot feedback materials')
+  }
   for (const group of ['screening', 'pretest', 'prs', 'posttest']) {
     if (!Array.isArray(pack[group]) || pack[group].length !== candidate[group].length) throw new Error(`Unexpected item count in ${group}`)
     pack[group].forEach((question, index) => {
@@ -52,7 +62,7 @@ try {
   const store = new StudyStore(paths[mode], mode, config.sessionKey)
   try {
     if (command === 'register' && !confirmation) {
-      const { pack, settings } = loadRun(argument)
+      const { pack, settings } = loadRun(argument, mode)
       console.log(`Run ID ${store.register(pack, settings)} · registration closed for new runs`)
     } else if (command === 'open' && confirmation === '--confirm-approved' && uuidPattern.test(argument)) {
       if (!config.allowEnrollment) throw new Error('HTTPS and STUDY_ALLOW_ENROLLMENT=true are required to open recruitment')
