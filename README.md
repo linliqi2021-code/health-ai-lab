@@ -16,6 +16,8 @@ npm run demo
 
 演示首页为 `http://127.0.0.1:4173/`，也可以直接打开 `/demo/`。演示仅使用静态文件。刷新通过当前浏览器历史条目恢复阶段和 A/B 设置，答案仅在当页内存短暂使用。切换分组或点击 `초기화` 会重置。
 
+演示默认使用韩文，可在首页或实验中切换「한국어 / 中文」。当页填写内容、组别及阶段会在切换时保留。中文展示文案位于 `materials/stimuli.zh-CN.demo.json`，构建从原韩文包继承题项 ID、可选值及量表范围。正式研究服务继续使用韩文。
+
 另开一个终端运行研究服务。
 
 ```powershell
@@ -58,6 +60,7 @@ node --env-file=.env scripts/study-ops.mjs close pilot <run-id>
 ```powershell
 npm test
 npm run test:browser
+npm run test:languages
 ```
 
 浏览器验收使用本机 Microsoft Edge、Playwright 和临时测试库。可用 `BROWSER_CHANNEL=chrome` 选择 Chrome。实际验收范围和待验证事项见 [QA_RESULTS.md](./QA_RESULTS.md)。

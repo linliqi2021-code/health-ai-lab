@@ -153,6 +153,7 @@ try {
     await stage(page, 'pretest')
     assert.equal(new URL(page.url()).hash, '')
     assert.equal(await page.locator('.demo-strip').count(), 0)
+    assert.equal(await page.locator('.language-switch').count(), 0)
     await fill(page, pretest)
     await submit(page, 'pretest')
     await stage(page, 'scenario')

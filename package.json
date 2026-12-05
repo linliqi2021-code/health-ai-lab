@@ -11,7 +11,8 @@
     "demo": "node scripts/demo-server.mjs",
     "start": "node --env-file-if-exists=.env server/index.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:browser": "node test/browser.mjs"
+    "test:browser": "node test/browser.mjs",
+    "test:languages": "node test/demo-languages.mjs"
   },
   "dependencies": {
     "google-auth-library": "11.3.4"
