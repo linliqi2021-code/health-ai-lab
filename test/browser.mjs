@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import { createDemoServer } from '../scripts/demo-server.mjs'
-import { currentPack, currentPosttest, fixture, pack, posttest, pretest, prs, screening, version } from './fixture.mjs'
+import { currentPack, currentPosttest, finalPack, fixture, pack, posttest, pretest, prs, screening, testParticipantInformation, version } from './fixture.mjs'
 import { exportRows } from '../server/exports.mjs'
 
 const published = process.argv[2]
@@ -159,12 +159,53 @@ try {
       const completedCondition = width === 1440 ? 'B' : condition
       console.log(`PASS ${width}px condition ${completedCondition}, disclosure ${disclosure}, full demo`)
     }
+    const viewer = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    const requests = []
+    viewer.on('request', req => requests.push(req.method()))
+    await viewer.goto(new URL('demo/?lang=zh', base).href)
+    await viewer.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    const link = new URL('preview/?lang=zh', base).href
+    assert.equal(await viewer.locator('[data-preview-link]').getAttribute('href'), link)
+    await viewer.locator('[data-copy-preview]').click()
+    await viewer.getByText('链接已复制', { exact: true }).waitFor()
+    assert.equal(await viewer.evaluate(() => navigator.clipboard.readText()), link)
+    await viewer.goto(link)
+    await stage(viewer, 'entry')
+    assert.equal(await viewer.title(), 'AI 健康信息咨询体验研究')
+    assert.equal(await viewer.locator('.demo-strip, [data-language], [data-action^="condition-"]').count(), 0)
+    assert.match(await viewer.locator('.preview-disclaimer').innerText(), /答案不会保存/)
+    await use(viewer, 'enter')
+    await fill(viewer, screening)
+    await submit(viewer, 'start')
+    await fill(viewer, pretest)
+    await submit(viewer, 'pretest')
+    await use(viewer, 'scenario')
+    await use(viewer, 'first')
+    const first = viewer.locator('.ai-text').first()
+    await first.waitFor()
+    const prior = await first.innerText()
+    await viewer.reload()
+    assert.equal(await first.innerText(), prior)
+    await use(viewer, 'first_continue')
+    await fill(viewer, prs)
+    await submit(viewer, 'prs')
+    await fill(viewer, { disclosure_choice: 0 })
+    await submit(viewer, 'disclosure')
+    await fill(viewer, currentPosttest)
+    await submit(viewer, 'posttest')
+    await stage(viewer, 'completed')
+    assert.equal(await viewer.locator('textarea').count(), 0)
+    assert.ok(requests.every(method => method === 'GET'))
+    await fit(viewer)
+    await viewer.close()
+    console.log('PASS private-looking Chinese participant preview, clipboard, refresh, no submissions')
   } finally {
     if (demo) await new Promise(resolve => demo.close(resolve))
   }
 
-  const f = await fixture({ secure: false, assign: () => 'A', runPack: {
-    ...currentPack, release_status: 'approved', stimulus_version: version, questionnaire_version: 'qa-ko-v11'
+  const f = await fixture({ secure: false, allowSharedLink: true, assign: () => 'A', runPack: {
+    ...finalPack, release_status: 'approved', stimulus_version: version, questionnaire_version: 'qa-ko-v12',
+    participant_information: testParticipantInformation
   } })
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
@@ -217,7 +258,8 @@ try {
     await stage(page, 'pilot_feedback')
     await fit(page)
     assert.ok(await page.getByText(currentPack.pilot_feedback.question, { exact: true }).isVisible())
-    await page.locator('textarea').fill('가상 환자의 상황을 생각했습니다.')
+    await page.locator('#pilot_disclosure_reason').fill('가상 환자의 상황을 생각했습니다.')
+    await page.locator('#pilot_purpose_guess').fill('상담 경험에 관한 연구라고 생각했습니다.')
     await submit(page, 'pilot_feedback')
     await stage(page, 'completed')
     await page.reload()
@@ -225,7 +267,26 @@ try {
     const row = exportRows(f.stores.pilot, version, false)[0]
     assert.deepEqual([row.disclosure_choice, row.perceived_empathy, row.scenario_identification, row.pilot_disclosure_reason, row.status],
       [0, 0, 4, '가상 환자의 상황을 생각했습니다.', 'completed'])
+    assert.equal(row.pilot_purpose_guess, '상담 경험에 관한 연구라고 생각했습니다.')
     await page.close()
+    const participant = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    await participant.goto(`${f.base}/study/`)
+    await stage(participant, 'entry')
+    assert.equal(await participant.title(), 'AI 건강정보 상담 경험 연구')
+    assert.equal(await participant.locator('.demo-strip, [data-language], [data-action^="condition-"]').count(), 0)
+    await use(participant, 'enter')
+    await stage(participant, 'screening')
+    assert.match(await participant.locator('main .notice').innerText(), /qa@example.test/)
+    await fill(participant, screening)
+    await submit(participant, 'start')
+    await stage(participant, 'pretest')
+    await participant.reload()
+    await stage(participant, 'pretest')
+    await use(participant, 'withdraw_confirm')
+    await use(participant, 'withdraw')
+    await stage(participant, 'withdrawn')
+    assert.equal(exportRows(f.stores.main, version, false).length, 0)
+    await participant.close()
     console.log('PASS F04/F09/F12/S04 — browser study refreshes and offline submit recovery against a temporary database')
   } finally {
     await f.close()

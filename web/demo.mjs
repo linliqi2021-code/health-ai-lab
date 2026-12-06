@@ -1,10 +1,12 @@
 import korean, { chinese } from './demo-material.mjs'
 import { escapeHtml as e, mountStudy } from './study-ui.mjs'
-import { screenOutcome, stageContent, transitions } from './flow.mjs'
+import { participantCopy, screenOutcome, stageContent, transitions } from './flow.mjs'
 
 const root = document.querySelector('#app')
 const pristine = { stage: 'screening', condition: 'A', firstVisible: false, followupVisible: false }
-const isHome = !/(?:^|\/)demo(?:\/|$)/.test(location.pathname)
+const section = location.pathname.replace(/\/index\.html$/, '/').split('/').filter(Boolean).at(-1)
+const preview = section === 'preview'
+const isHome = section !== 'demo' && !preview
 const locales = {
   ko: {
     pack: korean,
@@ -111,6 +113,11 @@ function renderHome() {
 }
 
 updatePageLanguage()
+if (preview) {
+  document.title = participantCopy[language].title
+  document.querySelector('meta[name="description"]').content = participantCopy[language].introduction
+  document.querySelector('meta[property="og:title"]').content = document.title
+}
 if (isHome) {
   root.addEventListener('click', event => {
     const next = event.target.closest('button[data-language]')?.dataset.language
@@ -121,16 +128,38 @@ if (isHome) {
   })
   renderHome()
 } else {
-  const previous = history.state?.stimulusVersion === korean.stimulus_version ? history.state.demo : undefined
-  let demo = { ...pristine, ...previous }
+  const mode = preview ? 'preview' : 'demo'
+  const previous = history.state?.stimulusVersion === korean.stimulus_version && history.state.mode === mode
+    ? history.state.demo : undefined
+  let demo = { ...pristine, ...(preview ? { stage: 'entry', condition: null } : {}), ...previous }
   const snapshot = () => {
     const { pack } = locales[language]
-    return stageContent(pack, demo.stage, demo.condition, pack.notice, demo)
+    const view = stageContent(pack, demo.stage, demo.condition, pack.notice, demo)
+    if (demo.stage === 'entry') view.entry = participantCopy[language]
+    return view
   }
-  const save = () => history.replaceState({ demo, stimulusVersion: korean.stimulus_version }, '')
+  const save = () => history.replaceState({ demo, mode, stimulusVersion: korean.stimulus_version }, '')
+  const previewUrl = () => new URL(`../preview/${language === 'zh' ? '?lang=zh' : ''}`, location.href).href
+  if (!preview) root.addEventListener('click', async event => {
+    if (!event.target.closest('[data-copy-preview]')) return
+    const status = root.querySelector('#preview-copy-status')
+    try {
+      await navigator.clipboard.writeText(previewUrl())
+      status.textContent = language === 'zh' ? '链接已复制' : '링크가 복사되었습니다.'
+    } catch {
+      status.textContent = previewUrl()
+    }
+  })
 
   mountStudy(root, {
-    initial: snapshot(), condition: demo.condition, chrome: locales[language].chrome, languageButtons,
+    initial: snapshot(), condition: preview ? null : demo.condition, chrome: locales[language].chrome, languageButtons,
+    previewNotice: preview ? participantCopy[language].previewNotice : undefined,
+    previewControls() {
+      const [open, copy] = language === 'zh' ? ['打开参与者预览', '复制预览链接'] : ['참여자 화면 열기', '미리보기 링크 복사']
+      return `<a class="button secondary" data-preview-link href="${e(previewUrl())}" target="_blank" rel="noopener">${e(open)}</a>
+        <button type="button" class="button secondary" data-copy-preview>${e(copy)}</button>
+        <span class="muted" id="preview-copy-status" role="status"></span>`
+    },
     changeLanguage(next) {
       setLanguage(next)
       return { view: snapshot(), chrome: locales[language].chrome }
@@ -141,12 +170,14 @@ if (isHome) {
       return snapshot()
     },
     async action(action, values) {
-      if (action === 'start') demo.stage = screenOutcome(values)
+      if (action === 'enter' && demo.stage === 'entry') demo.stage = 'screening'
+      else if (action === 'start') demo.stage = screenOutcome(values)
       else if (action === 'withdraw') demo.stage = 'withdrawn'
       else {
         const [from, to] = transitions[action]
         if (demo.stage !== from) throw new Error('Unexpected stage')
         demo.stage = to
+        if (preview && action === 'pretest') demo.condition = crypto.getRandomValues(new Uint8Array(1))[0] % 2 ? 'B' : 'A'
         if (action === 'first_visible') demo.firstVisible = true
         if (action === 'followup_visible') demo.followupVisible = true
       }

@@ -1,7 +1,9 @@
 import { mountStudy } from './study-ui.mjs'
+import { participantCopy } from './flow.mjs'
 
 const root = document.querySelector('#app')
-const mode = location.pathname.split('/').at(-1)
+const shared = /^\/study\/?$/.test(location.pathname)
+const mode = shared ? 'main' : location.pathname.split('/').at(-1)
 const api = `/api/study/${mode}`
 let invite = new URLSearchParams(location.hash.slice(1)).get('invite')
 let last
@@ -20,20 +22,26 @@ async function request(action, payload, key) {
 async function run() {
   let initial = await request('session')
   if (initial.stage === 'invalid_invite' && invite) initial = await request('gate', { invite })
-  if (initial.stage !== 'screening' && initial.stage !== 'invalid_invite' && location.hash) {
+  if (initial.stage === 'invalid_invite' && shared && !invite) initial = await request('gate', {})
+  const screening = initial.stage === 'screening' ? initial : null
+  let started = !screening
+  if (screening && mode === 'main') initial = { ...screening, stage: 'entry', entry: participantCopy.ko }
+  if (!screening && initial.stage !== 'invalid_invite' && location.hash) {
     history.replaceState(null, '', location.pathname)
     invite = null
   }
   mountStudy(root, {
     initial,
     async action(action, values) {
-      if (action === 'withdraw' && initial.stage === 'screening' && invite) {
+      if (action === 'enter') return screening
+      if (action === 'withdraw' && !started) {
         history.replaceState(null, '', location.pathname)
         invite = null
         return { ...initial, stage: 'withdrawn' }
       }
       if (action === 'start') {
-        const current = await request('start', { invite, answers: values })
+        const current = await request('start', shared && !invite ? { answers: values } : { invite, answers: values })
+        started = true
         history.replaceState(null, '', location.pathname)
         invite = null
         return current

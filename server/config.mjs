@@ -22,7 +22,9 @@ export function loadConfig(env = process.env) {
   if (env.STUDY_ALLOW_ENROLLMENT === 'true' && !allowEnrollment) throw new Error('Enrollment requires HTTPS and a session key')
   const allowlist = new Set((env.ADMIN_GOOGLE_EMAILS ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean))
   return {
-    port, host, origin: origin.origin, secure, allowEnrollment, dataDir: resolve(env.STUDY_DATA_DIR || 'var'),
+    port, host, origin: origin.origin, secure, allowEnrollment,
+    allowSharedLink: allowEnrollment && env.STUDY_ALLOW_SHARED_LINK === 'true',
+    dataDir: resolve(env.STUDY_DATA_DIR || 'var'),
     sessionKey, allowlist, clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET
   }
 }

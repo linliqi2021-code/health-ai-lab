@@ -32,6 +32,7 @@ function mount() {
       <button type="submit" class="button secondary">조회</button>
       <button type="button" class="button secondary" id="logout">로그아웃</button>
     </form>
+    <p class="muted">예비 연구와 본 연구의 응답은 분리됩니다. 참여자 화면 체험과 내부 시연 응답은 저장되지 않습니다.</p>
     <section id="runs" aria-label="모집 설정"></section>
     <section id="records" aria-label="참여자 기록"></section>`
   const form = panel.querySelector('form')
@@ -61,7 +62,9 @@ function mount() {
         <div class="admin-actions"><a class="button secondary" href="/api/admin/export?mode=${mode}&amp;version=${e(run.stimulus_version)}">참여자 CSV</a>
         <a class="button secondary" href="/api/admin/events?mode=${mode}&amp;version=${e(run.stimulus_version)}">이벤트 CSV</a>
         <button type="button" class="button secondary" data-invite="${e(run.run_id)}">7일 초대 링크 만들기</button>
-        ${run.is_open ? `<button type="button" class="button secondary" data-close="${e(run.run_id)}">모집 닫기</button>` : ''}</div>
+        ${run.is_open ? `<button type="button" class="button secondary" data-close="${e(run.run_id)}">모집 닫기</button>`
+          : mode === 'main' && data.allowMainOpening ? `<button type="button" class="button secondary" data-open="${e(run.run_id)}">모집 열기</button>` : ''}
+        ${run.run_id === data.sharedRunId ? '<a class="button secondary" href="/study/">공통 참여 링크</a>' : ''}</div>
         <div class="muted" data-link="${e(run.run_id)}"></div></article>`).join('')
       if (selected.length === 0) runs.textContent = '등록된 연구 버전이 없습니다.'
       const rows = data.rows.map(row => `<tr>
@@ -70,7 +73,9 @@ function mount() {
         <td>${e(date(row.created_at))}</td><td>${e(date(row.completed_at ?? row.withdrawn_at))}</td>
         </tr>`).join('')
       records.innerHTML = `<ul class="stats">${Object.entries(data.groups).map(([key, value]) =>
-        `<li>${e(label[key])} <strong>${e(value)}</strong></li>`).join('')}</ul>
+        `<li>${e(label[key])} <strong>${e(value)}</strong></li>`).join('')}
+        ${Object.entries(data.completedByCondition).map(([key, count]) =>
+          `<li>${e(label[key])} 완료 <strong>${e(count)}</strong></li>`).join('')}</ul>
         ${rows ? `<div class="table-wrap" tabindex="0"><table><caption class="sr-only">참여자 목록</caption>
         <thead><tr>${['익명 ID', '상태', '단계', '조건', '정보 제공', '버전', '시작 UTC', '완료/중단 UTC']
     .map(column => `<th scope="col">${column}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`
@@ -88,7 +93,7 @@ function mount() {
   })
   runs.addEventListener('click', async event => {
     const button = event.target.closest('button')
-    const run_id = button?.dataset.invite || button?.dataset.close
+    const run_id = button?.dataset.invite || button?.dataset.close || button?.dataset.open
     if (!run_id) return
     const { mode } = filters()
     button.disabled = true
@@ -97,6 +102,11 @@ function mount() {
         const { url } = await request('invite', { mode, run_id, days: 7 })
         const slot = runs.querySelector(`[data-link="${run_id}"]`)
         if (slot) slot.textContent = url
+      } else if (button.dataset.open) {
+        if (window.confirm('승인된 버전의 본 연구 모집을 시작하시겠습니까?')) {
+          await request('open', { mode, run_id, confirm: true })
+          await load()
+        }
       } else if (window.confirm('새 연구 참여를 마감하시겠습니까?')) {
         await request('close', { mode, run_id })
         await load()

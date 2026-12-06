@@ -3,14 +3,16 @@ import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
 const files = new Map([
-  ['/', 'index.html'], ['/demo/', 'demo/index.html'], ['/demo.mjs', 'demo.mjs'],
+  ['/', 'index.html'], ['/demo/', 'demo/index.html'], ['/preview/', 'preview/index.html'], ['/demo.mjs', 'demo.mjs'],
   ['/flow.mjs', 'flow.mjs'], ['/study-ui.mjs', 'study-ui.mjs'], ['/styles.css', 'styles.css'],
   ['/demo-material.mjs', 'demo-material.mjs']
 ])
 export function createDemoServer() {
   return createServer(async (req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost')
-    if (pathname === '/demo' && req.method === 'GET') return res.writeHead(308, { Location: '/demo/' }).end()
+    if (['/demo', '/preview'].includes(pathname) && req.method === 'GET') {
+      return res.writeHead(308, { Location: `${pathname}/${new URL(req.url, 'http://localhost').search}` }).end()
+    }
     const file = files.get(pathname)
     if (!file || req.method !== 'GET') return res.writeHead(404).end()
     const type = file.endsWith('.mjs') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html'

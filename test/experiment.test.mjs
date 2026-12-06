@@ -10,7 +10,7 @@ import { createDemoServer } from '../scripts/demo-server.mjs'
 import { loadConfig } from '../server/config.mjs'
 import { csv, exportRows, participantColumns, summary } from '../server/exports.mjs'
 import { StudyStore } from '../server/storage.mjs'
-import { currentPack, currentPosttest, fixture, pack, posttest, pretest, prs, screening, settings, version } from './fixture.mjs'
+import { currentPack, currentPosttest, finalPack, fixture, pack, posttest, pretest, prs, screening, settings, testParticipantInformation, version } from './fixture.mjs'
 
 const query = `?mode=pilot&version=${version}`
 const endpoint = (mode, action) => `/api/study/${mode}/${action}`
@@ -188,6 +188,20 @@ test('F13/F14/S01/S02/S03/S05 — mode isolation, authenticated exports, invite 
   assert.equal((await check(close)).closed, true)
   assert.equal((await check(get(f, endpoint('main', 'session')))).stage, 'closed')
   assert.equal((await check(get(f, endpoint('main', 'session'), main))).stage, 'pretest')
+  const unready = { mode: 'main', run_id: f.runs.main, confirm: true }
+  await check(request(f, '/api/admin/open', unready, main), 401)
+  await check(request(f, '/api/admin/open', unready, admin), 409)
+  const readyId = f.stores.main.register({ ...finalPack, stimulus_version: 'qa-ready-v12',
+    questionnaire_version: 'qa-ready-ko-v12', release_status: 'approved',
+    participant_information: testParticipantInformation }, settings)
+  const ready = { mode: 'main', run_id: readyId, confirm: true }
+  await check(request(f, '/api/admin/open', { ...ready, confirm: false }, admin), 422)
+  f.config.allowEnrollment = false
+  await check(request(f, '/api/admin/open', ready, admin), 409)
+  f.config.allowEnrollment = true
+  assert.equal((await check(request(f, '/api/admin/open', ready, admin))).open, true)
+  assert.equal(f.stores.main.run(readyId).is_open, 1)
+  assert.equal(f.adminDb.prepare(`SELECT operation FROM admin_audit WHERE operation='open'`).get().operation, 'open')
   now += 8 * 86_400_000
   await check(send(f, 'pretest', pretest, pilot), 401)
   assert.equal((await check(get(f, endpoint('pilot', 'session'), pilot))).stage, 'invalid_invite')
@@ -240,11 +254,12 @@ test('F13/S05 — default closed gates and independent demo assets', async t => 
   for (const store of Object.values(f.stores)) assert.equal(summary(store, '', '').rows.length, 0)
 })
 
-test('v1.1 runs all four paths, locks feedback to pilot, and exports both new fields', async t => {
+test('v1.2 runs all four paths, confines both pilot responses, and exports the language', async t => {
   const assignments = ['A', 'A', 'B', 'B', 'A', 'B']
   let now = Date.UTC(2026, 11, 6)
-  const currentVersion = 'qa-isolated-v11'
-  const runPack = { ...currentPack, release_status: 'approved', stimulus_version: currentVersion, questionnaire_version: 'qa-ko-v11' }
+  const currentVersion = 'qa-isolated-v12'
+  const runPack = { ...finalPack, release_status: 'approved', stimulus_version: currentVersion, questionnaire_version: 'qa-ko-v12',
+    participant_information: testParticipantInformation }
   const f = await fixture({ runPack, assign: () => assignments.shift(), now: () => now })
   t.after(() => f.close())
 
@@ -285,7 +300,7 @@ test('v1.1 runs all four paths, locks feedback to pilot, and exports both new fi
     const row = exportRows(f.stores.main, currentVersion, false).at(-1)
     const cells = csv(participantColumns, [row]).split('\r\n')[1].split(',')
     assert.deepEqual([row.condition, row.disclosure_choice, row.scenario_identification], [condition, choice, rating])
-    assert.deepEqual(cells.slice(-2), [String(rating), ''])
+    assert.deepEqual(cells.slice(-4), [String(rating), '', '', 'ko-KR'])
     console.log(`PASS server main condition ${condition}, disclosure ${choice}`)
   }
 
@@ -295,7 +310,7 @@ test('v1.1 runs all four paths, locks feedback to pilot, and exports both new fi
     await check(send(f, 'pilot_feedback', {}, session), 409)
     const feedback = await check(send(f, 'posttest', currentPosttest, session))
     assert.equal(feedback.stage, 'pilot_feedback')
-    assert.deepEqual(feedback.feedback, currentPack.pilot_feedback)
+    assert.deepEqual(feedback.feedback, finalPack.pilot_feedback)
     assert.deepEqual(await check(get(f, endpoint('pilot', 'session'), session)), feedback)
     const waiting = exportRows(f.stores.pilot, currentVersion, false).at(-1)
     assert.equal(waiting.status, 'in_progress')
@@ -303,13 +318,15 @@ test('v1.1 runs all four paths, locks feedback to pilot, and exports both new fi
     await check(send(f, 'pilot_feedback', { pilot_disclosure_reason: 'a'.repeat(501) }, session), 422)
     await check(send(f, 'pilot_feedback', { pilot_disclosure_reason: false }, session), 422)
     const reason = '=가상 환자를 떠올렸습니다, 실제 정보는 쓰지 않았습니다.'
-    const answers = choice ? { pilot_disclosure_reason: reason } : {}
+    const guess = '가상 상담 경험을 살펴보는 연구라고 생각했습니다.'
+    const answers = choice ? { pilot_disclosure_reason: reason, pilot_purpose_guess: guess } : {}
     now += 250
     await advance(f, session, [['pilot_feedback', answers], ['pilot_feedback', answers]])
     const row = exportRows(f.stores.pilot, currentVersion, false).at(-1)
     assert.equal(row.completed_at, new Date(now).toISOString())
     assert.equal(row.pilot_disclosure_reason, choice ? reason : undefined)
-    assert.ok(csv(participantColumns, [row]).split('\r\n')[1].endsWith(choice ? `,"'${reason}"` : ','))
+    assert.equal(row.pilot_purpose_guess, choice ? guess : undefined)
+    assert.ok(csv(participantColumns, [row]).split('\r\n')[1].endsWith(choice ? `,"'${reason}",${guess},ko-KR` : ',,,ko-KR'))
     const events = exportRows(f.stores.pilot, currentVersion, true).filter(event => event.participant_id === row.participant_id)
     assert.equal(events.filter(event => event.event_type === 'pilot_feedback_submitted').length, 1)
   }
@@ -349,8 +366,44 @@ test('SQLite study v1 migration preserves active sessions, relationships, and bl
     assert.equal(row.disclosure_choice, 0)
     assert.equal(row.scenario_identification, undefined)
     assert.equal(row.pilot_disclosure_reason, undefined)
-    assert.ok(csv(participantColumns, [row]).split('\r\n')[1].endsWith(',,,'))
+    assert.ok(csv(participantColumns, [row]).split('\r\n')[1].endsWith(',,,,ko-KR'))
   } finally {
     store.db.close()
   }
+})
+
+test('shared formal link stays gated and reuses a browser identity across concurrent starts and refreshes', async t => {
+  const runPack = { ...finalPack, release_status: 'approved', stimulus_version: 'qa-shared-v12',
+    questionnaire_version: 'qa-ko-shared', participant_information: testParticipantInformation }
+  const f = await fixture({ allowSharedLink: true, runPack, assign: () => 'B' })
+  t.after(() => f.close())
+  const entry = await get(f, '/study/')
+  assert.equal(entry.status, 200)
+  const browser = cookie(entry)
+  assert.match(browser, /^__Host-health-shared=/)
+  assert.equal((await get(f, '/study/', browser)).headers.getSetCookie().length, 0)
+  const gate = await check(send(f, 'gate', {}, browser, 'main'))
+  assert.match(gate.notice, /qa@example\.test/)
+  assert.equal(Object.hasOwn(gate.ui, 'demo_label'), false)
+  await check(send(f, 'start', { answers: { ...screening, consent: 0 } }, browser, 'main'))
+  await check(send(f, 'start', { answers: { ...screening, ai_experience_eligible: 0 } }, browser, 'main'))
+  assert.equal(f.stores.main.db.prepare('SELECT count(*) AS n FROM participants').get().n, 0)
+  await check(send(f, 'start', { answers: screening }, undefined, 'main'), 403)
+  const starts = await Promise.all([
+    send(f, 'start', { answers: screening }, browser, 'main'),
+    send(f, 'start', { answers: screening }, browser, 'main')
+  ])
+  const session = cookie(starts[0])
+  assert.equal(cookie(starts[1]), session)
+  assert.equal((await check(starts[0])).stage, 'pretest')
+  assert.equal((await check(starts[1])).stage, 'pretest')
+  assert.equal(f.stores.main.db.prepare('SELECT count(*) AS n FROM participants').get().n, 1)
+  const a = await check(send(f, 'pretest', pretest, session, 'main'))
+  assert.equal(Object.hasOwn(a, 'condition'), false)
+  assert.deepEqual(await check(get(f, endpoint('main', 'session'), session)), a)
+  assert.equal(f.stores.main.db.prepare('SELECT condition FROM participants').get().condition, 'B')
+  await check(get(f, '/api/admin/summary?mode=main', session), 401)
+  f.stores.main.setOpen(f.runs.main, false)
+  await check(send(f, 'start', { answers: screening }, browser, 'main'), 403)
+  assert.equal((await check(get(f, endpoint('main', 'session'), session))).stage, 'scenario')
 })

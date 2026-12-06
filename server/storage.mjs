@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID } from 'node
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { pilotFeedbackLimit, screenOutcome, stageContent, transitions, validAnswers } from '../web/flow.mjs'
+import { pilotFeedbackFields, pilotFeedbackLimit, screenOutcome, stageContent, transitions, validAnswers } from '../web/flow.mjs'
 
 export const presentationVersion = 'instant-v1'
 export const day = 86_400_000
@@ -79,14 +79,45 @@ export function databasePaths(root) {
 
 export const openAdmin = file => database(file, ['./001-admin.sql'])
 
-function pilotAnswers(values) {
-  if (blank(values)) return {}
-  const reason = values.pilot_disclosure_reason
-  if (Object.keys(values).length !== 1 || typeof reason !== 'string' || reason.length > pilotFeedbackLimit ||
-      /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(reason)) {
-    throw new HttpError(422, 'invalid_answers')
+function pilotAnswers(values, feedback) {
+  const clean = {}
+  for (const [name, value] of Object.entries(values)) {
+    if (!Object.hasOwn(pilotFeedbackFields, name) || !feedback[pilotFeedbackFields[name]] ||
+        typeof value !== 'string' || value.length > pilotFeedbackLimit ||
+        /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(value)) {
+      throw new HttpError(422, 'invalid_answers')
+    }
+    if (value.trim()) clean[name] = value.trim()
   }
-  return reason.trim() ? { pilot_disclosure_reason: reason.trim() } : {}
+  return clean
+}
+
+const informationLabels = {
+  estimated_duration: '예상 참여 시간',
+  contact: '연구자 연락처',
+  retention: '자료 보관 기간 및 파기',
+  data_use: '자료 이용 및 개인정보 보호'
+}
+
+export function validParticipantInformation(info) {
+  return info && Object.keys(informationLabels).every(key => typeof info[key] === 'string' && info[key].trim() &&
+    !/\b(?:tbd|todo|placeholder)\b|미정|확인 예정|待确认/iu.test(info[key]))
+}
+
+export function participantStage(pack, ...args) {
+  const view = stageContent(pack, ...args)
+  const { demo_label, ...ui } = view.ui
+  return { ...view, ui }
+}
+
+function consentNotice(run, pack) {
+  const info = pack.participant_information
+  if (!validParticipantInformation(info)) return run.consent_notice
+  return [
+    run.consent_notice,
+    '품질 확인을 위해 설문 응답, 정보 제공 선택 및 진행에 필요한 상호작용 기록을 수집합니다. 참여는 자발적이며 언제든지 중단할 수 있습니다. 가상의 건강 상담은 실제 의료 진단이나 치료를 제공하지 않습니다.',
+    ...Object.entries(informationLabels).map(([field, label]) => `${label}: ${info[field]}`)
+  ].join('\n\n')
 }
 
 export class StudyStore {
@@ -134,7 +165,9 @@ export class StudyStore {
   setOpen(runId, open) {
     const run = this.run(runId)
     if (!run) throw new HttpError(404, 'run_not_found')
-    if (open && (JSON.parse(run.pack).release_status !== 'approved' || !run.approval_ref || !run.consent_notice)) {
+    const pack = JSON.parse(run.pack)
+    if (open && (pack.release_status !== 'approved' || !run.approval_ref || !run.consent_notice ||
+        (pack.pilot_feedback?.purpose_question && !validParticipantInformation(pack.participant_information)))) {
       throw new HttpError(409, 'approval_required')
     }
     transaction(this.db, () => {
@@ -171,17 +204,40 @@ export class StudyStore {
     if (invite.participant_id && this.participant(invite.participant_id).status === 'withdrawn') {
       throw new HttpError(403, 'invalid_invite')
     }
-    return stageContent(pack, 'screening', null, run.consent_notice)
+    return participantStage(pack, 'screening', null, consentNotice(run, pack))
   }
 
-  start(token, values) {
+  sharedRun() {
+    if (this.mode !== 'main') return null
+    const run = this.db.prepare('SELECT * FROM runs WHERE is_open=1').get()
+    if (!run) return null
+    const pack = JSON.parse(run.pack)
+    return pack.release_status === 'approved' && run.approval_ref && run.consent_notice &&
+      validParticipantInformation(pack.participant_information) ? { run, pack } : null
+  }
+
+  sharedScreening(browser) {
+    const shared = this.sharedRun()
+    if (!shared || !validToken(browser)) throw new HttpError(403, 'closed')
+    return participantStage(shared.pack, 'screening', null, consentNotice(shared.run, shared.pack))
+  }
+
+  start(token, values, sharedBrowser = null) {
     return transaction(this.db, () => {
-      const { invite, run, pack } = this.eligibleRun(token)
+      const shared = sharedBrowser && this.sharedRun()
+      if (sharedBrowser && (!shared || !validToken(sharedBrowser))) throw new HttpError(403, 'closed')
+      const { invite, run, pack } = shared || this.eligibleRun(token)
       if (!validAnswers(pack.screening, values, pack.scales)) throw new HttpError(422, 'invalid_answers')
       const outcome = screenOutcome(values)
-      if (outcome !== 'pretest') return { view: stageContent(pack, outcome) }
+      if (outcome !== 'pretest') return { view: participantStage(pack, outcome) }
+      if (shared) {
+        token = createHmac('sha256', this.sessionKey).update(`shared:${run.run_id}:${sharedBrowser}`).digest('base64url')
+        this.db.prepare(`INSERT OR IGNORE INTO invites (invite_hash,run_id,expires_at)
+          VALUES (?,?,?)`).run(hash(token), run.run_id, this.now() + 7 * day)
+      }
+      const entry = shared ? this.eligibleRun(token).invite : invite
       const session = createHmac('sha256', this.sessionKey).update(`study:${this.mode}:${token}`).digest('base64url')
-      let participant = invite.participant_id && this.participant(invite.participant_id)
+      let participant = entry.participant_id && this.participant(entry.participant_id)
       if (participant) {
         if (participant.status === 'withdrawn' || participant.session_expires_at <= this.now() ||
             participant.session_hash !== hash(session)) throw new HttpError(403, 'invalid_invite')
@@ -192,7 +248,7 @@ export class StudyStore {
       const expires = this.now() + 7 * day
       this.db.prepare(`INSERT INTO participants (participant_id,run_id,stage,status,session_hash,session_expires_at,created_at)
         VALUES (?,?,'pretest','in_progress',?,?,?)`).run(id, run.run_id, hash(session), expires, time)
-      this.db.prepare('UPDATE invites SET participant_id=? WHERE invite_hash=?').run(id, invite.invite_hash)
+      this.db.prepare('UPDATE invites SET participant_id=? WHERE invite_hash=?').run(id, entry.invite_hash)
       this.record(id, 'session_started', 'pretest', time)
       return { session, expires, view: this.view(this.participant(id)) }
     })
@@ -217,7 +273,7 @@ export class StudyStore {
   view(participant) {
     const { participant_id: id, stage, condition } = participant
     const run = this.run(participant.run_id)
-    return stageContent(JSON.parse(run.pack), stage, condition, run.consent_notice, {
+    return participantStage(JSON.parse(run.pack), stage, condition, run.consent_notice, {
       firstVisible: stage === 'chat_first_pending' && this.hasEvent(id, 'first_response_visible'),
       followupVisible: stage === 'chat_followup' && this.hasEvent(id, 'followup_visible')
     })
@@ -246,13 +302,13 @@ export class StudyStore {
           session_hash=NULL,session_expires_at=NULL,created_at=NULL,withdrawn_at=? WHERE participant_id=?`).run(time, id)
         this.db.prepare('DELETE FROM withdrawal_receipts WHERE expires_at<=?').run(this.now())
         this.db.prepare('INSERT INTO withdrawal_receipts VALUES (?,?)').run(withdrawalHash, this.now() + 10 * 60_000)
-        return stageContent(pack, 'withdrawn')
+        return participantStage(pack, 'withdrawn')
       }
       const [from, next] = transitions[action]
       const hasPilotFeedback = this.mode === 'pilot' && Boolean(pack.pilot_feedback)
       if (action === 'pilot_feedback') {
         if (!hasPilotFeedback) throw new HttpError(409, 'wrong_stage')
-        values = pilotAnswers(values)
+        values = pilotAnswers(values, pack.pilot_feedback)
       }
       const to = action === 'posttest' && hasPilotFeedback ? 'pilot_feedback' : next
       const questions = action === 'disclosure' ? [pack.disclosure] : pack[action]

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { loadConfig, modes, uuidPattern, versionPattern } from '../server/config.mjs'
-import { databasePaths, StudyStore } from '../server/storage.mjs'
+import { databasePaths, StudyStore, validParticipantInformation } from '../server/storage.mjs'
 import { choices } from '../web/flow.mjs'
 
 function loadRun(path, mode) {
@@ -10,6 +10,7 @@ function loadRun(path, mode) {
   const pack = JSON.parse(readFileSync(settings.stimulus_file, 'utf8'))
   const legacy = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.json', import.meta.url), 'utf8'))
   const current = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.1.json', import.meta.url), 'utf8'))
+  const latest = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.2.json', import.meta.url), 'utf8'))
   const revised = Object.hasOwn(pack, 'scenario_prompt') || Object.hasOwn(pack, 'pilot_feedback') ||
     pack.posttest?.some?.(question => question.id === 'scenario_identification')
   const candidate = revised ? current : legacy
@@ -21,16 +22,29 @@ function loadRun(path, mode) {
       !Number.isSafeInteger(settings.target) || settings.target < 1 ||
       !['development_only', 'approved'].includes(pack.release_status)) throw new Error('Invalid run configuration')
   if (pack.release_status === 'approved' && (
-    [legacy.stimulus_version, current.stimulus_version].includes(pack.stimulus_version) ||
-    [legacy.questionnaire_version, current.questionnaire_version].includes(pack.questionnaire_version) ||
+    [legacy, current, latest].some(template => template.stimulus_version === pack.stimulus_version ||
+      template.questionnaire_version === pack.questionnaire_version) ||
     [candidate.notice, pack.notice].includes(settings.consent_notice) ||
     /candidate|example|placeholder/i.test(settings.consent_version)
   )) throw new Error('Recruitment requires researcher-approved versioned materials and consent')
+  if (settings.participant_information !== undefined) {
+    if (!validParticipantInformation(settings.participant_information)) throw new Error('Incomplete participant information')
+    const { estimated_duration, contact, retention, data_use } = settings.participant_information
+    pack.participant_information = { estimated_duration, contact, retention, data_use }
+  }
+  if ((mode === 'main' || pack.pilot_feedback?.purpose_question) && pack.release_status === 'approved' &&
+      !validParticipantInformation(pack.participant_information)) {
+    throw new Error('Approved registration requires participant information')
+  }
   if (revised && (typeof pack.scenario_prompt !== 'string' || !pack.scenario_prompt.trim() ||
       (mode === 'pilot' && !pack.pilot_feedback))) throw new Error('Incomplete v1.1 study materials')
   if (pack.pilot_feedback && ['title', 'question', 'note'].some(key =>
     typeof pack.pilot_feedback[key] !== 'string' || !pack.pilot_feedback[key].trim())) {
     throw new Error('Incomplete pilot feedback materials')
+  }
+  if (pack.pilot_feedback && Object.hasOwn(pack.pilot_feedback, 'purpose_question') &&
+      (typeof pack.pilot_feedback.purpose_question !== 'string' || !pack.pilot_feedback.purpose_question.trim())) {
+    throw new Error('Incomplete pilot purpose question')
   }
   for (const group of ['screening', 'pretest', 'prs', 'posttest']) {
     if (!Array.isArray(pack[group]) || pack[group].length !== candidate[group].length) throw new Error(`Unexpected item count in ${group}`)

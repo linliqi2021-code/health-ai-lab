@@ -4,6 +4,27 @@ export const stages = [
 ]
 
 export const pilotFeedbackLimit = 500
+export const pilotFeedbackFields = {
+  pilot_disclosure_reason: 'question',
+  pilot_purpose_guess: 'purpose_question'
+}
+
+export const participantCopy = {
+  ko: {
+    title: 'AI 건강정보 상담 경험 연구',
+    introduction: '본 연구에 참여해 주셔서 감사합니다. AI를 이용한 건강정보 상담을 경험하고, 상호작용 과정에서 느낀 점을 바탕으로 관련 질문에 응답해 주세요.',
+    action: '연구 참여하기',
+    voluntary: '연구 참여는 자발적이며 실제 개인 건강정보를 제공할 필요는 없습니다.',
+    previewNotice: '참여자 화면 체험입니다. 응답은 저장되지 않으며 실제 연구에 사용되지 않습니다.'
+  },
+  zh: {
+    title: 'AI 健康信息咨询体验研究',
+    introduction: '欢迎参加本次研究。您将体验一次 AI 健康信息咨询，并根据互动过程中的感受回答相关问题。',
+    action: '开始参与',
+    voluntary: '参与完全自愿，无需提供真实的个人健康信息。',
+    previewNotice: '这里可以体验参与者流程。答案不会保存，也不会用于正式研究。'
+  }
+}
 
 export const transitions = {
   pretest: ['pretest', 'scenario'],

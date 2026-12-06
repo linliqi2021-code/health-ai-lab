@@ -19,7 +19,8 @@ const mean = (answers, keys) => keys.every(key => Number.isInteger(answers[key])
   : null
 
 function participants(store, version, status = '') {
-  return store.db.prepare(`SELECT p.*, r.stimulus_version,r.questionnaire_version,r.presentation_version,r.consent_version
+  return store.db.prepare(`SELECT p.*, r.stimulus_version,r.questionnaire_version,r.presentation_version,r.consent_version,
+    json_extract(r.pack, '$.locale') AS language
     FROM participants p JOIN runs r USING(run_id)
     WHERE (?='' OR r.stimulus_version=?) AND (?='' OR p.status=?) ORDER BY p.created_at,p.participant_id`)
     .all(version, version, status, status)
@@ -37,7 +38,10 @@ export function summary(store, version, status) {
   }
   const runs = store.db.prepare(`SELECT run_id,stimulus_version,questionnaire_version,presentation_version,consent_version,
     target,is_open FROM runs ORDER BY is_open DESC,stimulus_version`).all()
-  return { groups, runs, rows: all.filter(row => !status || status === row.status).map(row => ({
+  const completedByCondition = Object.fromEntries(['A', 'B'].map(condition => [
+    condition, all.filter(row => row.condition === condition && row.status === 'completed').length
+  ]))
+  return { groups, completedByCondition, runs, rows: all.filter(row => !status || status === row.status).map(row => ({
     participant_id: row.participant_id, status: row.status, stage: row.stage, condition: row.condition,
     stimulus_version: row.stimulus_version, questionnaire_version: row.questionnaire_version,
     presentation_version: row.presentation_version, consent_version: row.consent_version,
@@ -69,6 +73,7 @@ export function exportRows(store, version, eventLog) {
     return {
       ...row, ...answers, ...timestamps, study_mode: store.mode,
       pilot_disclosure_reason: store.mode === 'pilot' ? answers.pilot_disclosure_reason : null,
+      pilot_purpose_guess: store.mode === 'pilot' ? answers.pilot_purpose_guess : null,
       consent: 1, age_eligible: 1, ai_experience_eligible: 1, korean_eligible: 1,
       privacy_mean: mean(answers, privacy), prs_mean: mean(answers, prs),
       prs_understanding_mean: mean(answers, prs.slice(0, 2)),

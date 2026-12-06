@@ -5,15 +5,16 @@ import { pathToFileURL } from 'node:url'
 import { createAdminAuth, googleIdentity, adminDuration, oauthDuration } from './admin-auth.mjs'
 import { loadConfig, modes, uuidPattern, versionPattern } from './config.mjs'
 import { csv, eventColumns, exportRows, participantColumns, summary } from './exports.mjs'
-import { blank, credential, databasePaths, day, hash, HttpError, openAdmin, StudyStore, validToken } from './storage.mjs'
-import { stageContent, transitions } from '../web/flow.mjs'
+import { blank, credential, databasePaths, day, hash, HttpError, openAdmin, participantStage, StudyStore, validParticipantInformation, validToken } from './storage.mjs'
+import { transitions } from '../web/flow.mjs'
 
-const materials = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.1.json', import.meta.url), 'utf8'))
+const materials = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.2.json', import.meta.url), 'utf8'))
 const staticFiles = new Map([
   ['/assets/styles.css', ['styles.css', 'text/css']], ['/assets/flow.mjs', ['flow.mjs', 'text/javascript']],
   ['/assets/study-ui.mjs', ['study-ui.mjs', 'text/javascript']], ['/assets/study.mjs', ['study.mjs', 'text/javascript']],
   ['/assets/admin.mjs', ['admin.mjs', 'text/javascript']], ['/admin', ['admin.html', 'text/html']],
-  ['/study/pilot', ['study.html', 'text/html']], ['/study/main', ['study.html', 'text/html']]
+  ['/study/pilot', ['study.html', 'text/html']], ['/study/main', ['study.html', 'text/html']],
+  ['/study', ['study.html', 'text/html']], ['/study/', ['study.html', 'text/html']]
 ])
 const actionNames = new Set([...Object.keys(transitions), 'withdraw'])
 const statuses = new Set(['in_progress', 'completed', 'withdrawn'])
@@ -111,7 +112,7 @@ export function createStudyServer(config, { now = Date.now, assign, identityProv
         catch (error) { if (error.status !== 401) throw error }
       }
       const stage = config.allowEnrollment && store.isOpen() ? 'invalid_invite' : 'closed'
-      return json(res, 200, stageContent(materials, stage), token ? {
+      return json(res, 200, participantStage(materials, stage), token ? {
         'Set-Cookie': cookie(config, store.mode, '', 0)
       } : {})
     }
@@ -119,20 +120,28 @@ export function createStudyServer(config, { now = Date.now, assign, identityProv
     if (action === 'gate' || action === 'start') {
       throttle('enrollment', 120)
       if (!config.allowEnrollment || !store.isOpen()) {
-        if (action === 'gate') return json(res, 200, stageContent(materials, 'closed'))
+        if (action === 'gate') return json(res, 200, participantStage(materials, 'closed'))
         throw new HttpError(403, 'closed')
       }
       const data = await body(req, config)
-      if (!exact(data, action === 'gate' ? ['invite'] : ['invite', 'answers'])) throw new HttpError(422, 'invalid_fields')
+      const shared = exact(data, action === 'gate' ? [] : ['answers'])
+      if (!shared && !exact(data, action === 'gate' ? ['invite'] : ['invite', 'answers'])) {
+        throw new HttpError(422, 'invalid_fields')
+      }
+      const browser = jar[name(config, 'shared')]
+      if (shared && (store.mode !== 'main' || !config.allowSharedLink || !validToken(browser))) {
+        if (action === 'gate') return json(res, 200, participantStage(materials, 'closed'))
+        throw new HttpError(403, 'closed')
+      }
       if (validToken(data.invite)) throttle(`invite:${hash(data.invite)}`, 24)
       if (action === 'gate') {
-        try { return json(res, 200, store.screening(data.invite)) }
+        try { return json(res, 200, shared ? store.sharedScreening(browser) : store.screening(data.invite)) }
         catch (error) {
           if (error.status !== 403) throw error
-          return json(res, 200, stageContent(materials, error.code))
+          return json(res, 200, participantStage(materials, error.code))
         }
       }
-      const { session, expires, view } = store.start(data.invite, data.answers)
+      const { session, expires, view } = store.start(data.invite, data.answers, shared ? browser : null)
       return json(res, 200, view, session ? { 'Set-Cookie': cookie(config, store.mode, session, expires - now()) } : {})
     }
     if (!actionNames.has(action)) throw new HttpError(404, 'not_found')
@@ -173,6 +182,14 @@ export function createStudyServer(config, { now = Date.now, assign, identityProv
         audit('close', actor, data.mode, run.stimulus_version)
         return json(res, 200, { closed: true })
       }
+      if (action === 'open' && data.mode === 'main' && exact(data, ['mode', 'run_id', 'confirm']) && data.confirm === true) {
+        if (!config.allowEnrollment || !validParticipantInformation(JSON.parse(run.pack).participant_information)) {
+          throw new HttpError(409, 'approval_required')
+        }
+        store.setOpen(data.run_id, true)
+        audit('open', actor, data.mode, run.stimulus_version)
+        return json(res, 200, { open: true })
+      }
       if (action === 'invite' && exact(data, ['mode', 'run_id', 'days']) && Number.isInteger(data.days) && data.days >= 1 && data.days <= 30) {
         throttle(`admin_invites:${actor.subject}`, 60)
         const secret = store.invite(data.run_id, now() + data.days * day)
@@ -184,7 +201,9 @@ export function createStudyServer(config, { now = Date.now, assign, identityProv
     if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed')
     if (action === 'summary') {
       const { mode, version, status } = filter(url, { status: true })
-      return json(res, 200, summary(stores[mode], version, status))
+      return json(res, 200, { ...summary(stores[mode], version, status),
+        allowMainOpening: config.allowEnrollment,
+        sharedRunId: config.allowSharedLink && mode === 'main' ? stores.main.sharedRun()?.run.run_id ?? null : null })
     }
     if (action === 'export' || action === 'events') {
       const { mode, version } = filter(url, { requireVersion: true })
@@ -225,7 +244,10 @@ export function createStudyServer(config, { now = Date.now, assign, identityProv
       }
       if (req.method === 'GET' && staticFiles.has(path)) {
         const [file, type] = staticFiles.get(path)
-        return response(res, 200, type, readFileSync(new URL(`../web/${file}`, import.meta.url)))
+        const shared = ['/study', '/study/'].includes(path) && config.allowSharedLink && stores.main.sharedRun() &&
+          !validToken(jar[name(config, 'shared')])
+        const headers = shared ? { 'Set-Cookie': cookie(config, 'shared', credential(), 7 * day) } : {}
+        return response(res, 200, type, readFileSync(new URL(`../web/${file}`, import.meta.url)), headers)
       }
       const study = /^\/api\/study\/(pilot|main)\/([a-z_]+)$/.exec(path)
       if (study) {
