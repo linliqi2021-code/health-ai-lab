@@ -125,7 +125,8 @@ th, td { padding: .54rem .36rem; border-bottom: 1px solid var(--line); }
 .report-preview { width: 100%; display: grid; gap: .65rem; text-align: center; padding: .65rem; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; cursor: zoom-in; }
 .report-preview span { padding-block: .3rem; font-weight: 650; }
 .report-paper { display: block; width: 100%; height: auto; border: 1px solid var(--line); background: #fff; }
-.report-paper-note { color: #394248; margin: 0; font-size: 20px; line-height: 1.5; }
+.report-paper-note { text-align: start; color: #394248; margin: 0; font-size: 20px; line-height: 1.5; }
+.report-paper-note:lang(ko) { word-break: keep-all; }
 .report-table { padding-block: .2rem; }
 .report-table table { table-layout: fixed; font-size: clamp(.69rem, 3.3vw, .9rem); }
 .report-table th, .report-table td { overflow-wrap: anywhere; padding-inline: .22rem; }
