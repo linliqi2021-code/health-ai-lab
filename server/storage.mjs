@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID } from 'node
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { pilotFeedbackFields, pilotFeedbackLimit, screenOutcome, stageContent, transitions, validAnswers } from '../web/flow.mjs'
+import { pilotFeedbackFields, pilotFeedbackLimit, screenOutcome, stageContent, streamPresentation, transitions, validAnswers, validScreening } from '../web/flow.mjs'
 
 export const presentationVersion = 'instant-v1'
 export const day = 86_400_000
@@ -21,6 +21,7 @@ export class HttpError extends Error {
 const eventsFor = {
   pretest: ['pretest_submitted', 'condition_assigned'], scenario: ['scenario_continue'],
   first: ['first_question_sent', 'first_response_started'], first_visible: ['first_response_visible'],
+  first_display_started: ['first_display_started'], followup_display_started: ['followup_display_started'],
   prs: ['prs_submitted', 'followup_sent'], followup_visible: ['followup_visible'],
   disclosure: ['disclosure_submitted'], posttest: ['posttest_submitted'], first_continue: [],
   pilot_feedback: ['pilot_feedback_submitted']
@@ -115,6 +116,7 @@ function consentNotice(run, pack) {
   if (!validParticipantInformation(info)) return run.consent_notice
   return [
     run.consent_notice,
+    ...(pack.presentation_version === streamPresentation ? pack.notice.split('\n\n').slice(-2) : []),
     '품질 확인을 위해 설문 응답, 정보 제공 선택 및 진행에 필요한 상호작용 기록을 수집합니다. 참여는 자발적이며 언제든지 중단할 수 있습니다. 가상의 건강 상담은 실제 의료 진단이나 치료를 제공하지 않습니다.',
     ...Object.entries(informationLabels).map(([field, label]) => `${label}: ${info[field]}`)
   ].join('\n\n')
@@ -122,7 +124,7 @@ function consentNotice(run, pack) {
 
 export class StudyStore {
   constructor(file, mode, sessionKey, { now = Date.now, assign = () => randomInt(2) ? 'B' : 'A' } = {}) {
-    this.db = database(file, ['./001-study.sql', './002-study.sql'])
+    this.db = database(file, ['./001-study.sql', './002-study.sql', './003-study.sql'])
     this.mode = mode
     this.sessionKey = sessionKey
     this.now = now
@@ -138,13 +140,14 @@ export class StudyStore {
 
   register(pack, settings) {
     const { consent_version, consent_notice, approval_ref, withdrawal_policy, target } = settings
+    const presentation = pack.presentation_version ?? presentationVersion
     return transaction(this.db, () => {
-      const versions = [pack.stimulus_version, pack.questionnaire_version, presentationVersion, consent_version]
+      const versions = [pack.stimulus_version, pack.questionnaire_version, presentation, consent_version]
       const existing = this.db.prepare('SELECT * FROM runs WHERE stimulus_version=?').get(pack.stimulus_version)
       const material = JSON.stringify(pack)
       if (existing) {
         if (existing.pack !== material || existing.questionnaire_version !== pack.questionnaire_version ||
-            existing.presentation_version !== presentationVersion || existing.consent_version !== consent_version ||
+            existing.presentation_version !== presentation || existing.consent_version !== consent_version ||
             existing.consent_notice !== consent_notice ||
             existing.approval_ref !== approval_ref || existing.withdrawal_policy !== withdrawal_policy ||
             existing.target !== target) throw new Error('Registered versions are immutable')
@@ -227,7 +230,7 @@ export class StudyStore {
       const shared = sharedBrowser && this.sharedRun()
       if (sharedBrowser && (!shared || !validToken(sharedBrowser))) throw new HttpError(403, 'closed')
       const { invite, run, pack } = shared || this.eligibleRun(token)
-      if (!validAnswers(pack.screening, values, pack.scales)) throw new HttpError(422, 'invalid_answers')
+      if (!validScreening(pack.screening, values, pack.scales)) throw new HttpError(422, 'invalid_answers')
       const outcome = screenOutcome(values)
       if (outcome !== 'pretest') return { view: participantStage(pack, outcome) }
       if (shared) {
@@ -275,7 +278,9 @@ export class StudyStore {
     const run = this.run(participant.run_id)
     return participantStage(JSON.parse(run.pack), stage, condition, run.consent_notice, {
       firstVisible: stage === 'chat_first_pending' && this.hasEvent(id, 'first_response_visible'),
-      followupVisible: stage === 'chat_followup' && this.hasEvent(id, 'followup_visible')
+      followupVisible: stage === 'chat_followup' && this.hasEvent(id, 'followup_visible'),
+      firstDisplayStarted: stage === 'chat_first_pending' && this.hasEvent(id, 'first_display_started'),
+      followupDisplayStarted: stage === 'chat_followup' && this.hasEvent(id, 'followup_display_started')
     })
   }
 
@@ -294,6 +299,7 @@ export class StudyStore {
       const p = this.session(token)
       const id = p.participant_id
       const pack = JSON.parse(this.run(p.run_id).pack)
+      const stream = pack.presentation_version === streamPresentation
       const time = new Date(this.now()).toISOString()
       if (action === 'withdraw') {
         if (!blank(values)) throw new HttpError(422, 'invalid_answers')
@@ -312,7 +318,10 @@ export class StudyStore {
       }
       const to = action === 'posttest' && hasPilotFeedback ? 'pilot_feedback' : next
       const questions = action === 'disclosure' ? [pack.disclosure] : pack[action]
-      if (action !== 'pilot_feedback' && (Array.isArray(questions) ? !validAnswers(questions, values, pack.scales) : !blank(values))) {
+      const valid = stream && action === 'scenario'
+        ? values?.scenario_confirmed === true && Object.keys(values).length === 1
+        : Array.isArray(questions) ? validAnswers(questions, values, pack.scales) : blank(values)
+      if (action !== 'pilot_feedback' && !valid) {
         throw new HttpError(422, 'invalid_answers')
       }
       const digest = hash(JSON.stringify(Object.entries(values).sort(([a], [b]) => a.localeCompare(b))))
@@ -325,12 +334,18 @@ export class StudyStore {
       }
       if (p.stage !== from || (action === 'first_continue' && !this.hasEvent(id, 'first_response_visible')) ||
           (action === 'disclosure' && !this.hasEvent(id, 'followup_visible'))) throw new HttpError(409, 'wrong_stage')
-      const answers = JSON.stringify({ ...JSON.parse(p.answers), ...values })
+      if ((!stream && action.endsWith('_display_started')) ||
+          (stream && action === 'first_visible' && !this.hasEvent(id, 'first_display_started')) ||
+          (stream && action === 'followup_visible' && !this.hasEvent(id, 'followup_display_started'))) {
+        throw new HttpError(409, 'wrong_stage')
+      }
+      const answers = action === 'scenario' ? p.answers : JSON.stringify({ ...JSON.parse(p.answers), ...values })
       const condition = action === 'pretest' ? this.assign() : p.condition
       const status = to === 'completed' ? 'completed' : 'in_progress'
       this.db.prepare('UPDATE participants SET stage=?,status=?,condition=?,answers=? WHERE participant_id=?')
         .run(to, status, condition, answers, id)
       for (const event of eventsFor[action]) this.record(id, event, to, time)
+      if (stream && action === 'first_continue') this.record(id, 'first_continued', to, time)
       this.db.prepare('INSERT INTO receipts VALUES (?,?,?,?)').run(id, action, key, digest)
       return this.view(this.participant(id))
     })

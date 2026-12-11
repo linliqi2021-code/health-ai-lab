@@ -8,7 +8,7 @@ import { csv, eventColumns, exportRows, participantColumns, summary } from './ex
 import { blank, credential, databasePaths, day, hash, HttpError, openAdmin, participantStage, StudyStore, validParticipantInformation, validToken } from './storage.mjs'
 import { transitions } from '../web/flow.mjs'
 
-const materials = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.2.json', import.meta.url), 'utf8'))
+const materials = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.3.json', import.meta.url), 'utf8'))
 const staticFiles = new Map([
   ['/assets/styles.css', ['styles.css', 'text/css']], ['/assets/flow.mjs', ['flow.mjs', 'text/javascript']],
   ['/assets/study-ui.mjs', ['study-ui.mjs', 'text/javascript']], ['/assets/study.mjs', ['study.mjs', 'text/javascript']],

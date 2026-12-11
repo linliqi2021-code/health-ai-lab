@@ -7,6 +7,7 @@ import { credential, day } from '../server/storage.mjs'
 export const pack = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.json', import.meta.url), 'utf8'))
 export const currentPack = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.1.json', import.meta.url), 'utf8'))
 export const finalPack = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.2.json', import.meta.url), 'utf8'))
+export const streamPack = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.3.json', import.meta.url), 'utf8'))
 export const testParticipantInformation = {
   estimated_duration: '테스트 참여 시간', contact: 'qa@example.test',
   retention: '테스트 종료 후 삭제', data_use: '자동 테스트 전용 데이터'

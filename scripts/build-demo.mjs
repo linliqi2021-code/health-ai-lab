@@ -1,11 +1,11 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
-const { pilot_feedback, ...pack } = JSON.parse(await readFile(new URL('../materials/stimuli.ko.v1.2.json', import.meta.url), 'utf8'))
+const { pilot_feedback, ...pack } = JSON.parse(await readFile(new URL('../materials/stimuli.ko.v1.3.json', import.meta.url), 'utf8'))
 const chineseCopy = JSON.parse(await readFile(new URL('../materials/stimuli.zh-CN.demo.json', import.meta.url), 'utf8'))
 const retainedKeys = new Set([
-  'locale', 'brand', 'stimulus_version', 'questionnaire_version', 'release_status',
-  'id', 'type', 'scale', 'unit', 'reference'
+  'locale', 'brand', 'stimulus_version', 'questionnaire_version', 'presentation_version', 'release_status',
+  'id', 'type', 'scale', 'reference'
 ])
 
 function translateCopy(source, translation, path) {
@@ -15,7 +15,7 @@ function translateCopy(source, translation, path) {
   }
   if (source && typeof source === 'object' && !Array.isArray(source) &&
       translation && typeof translation === 'object' && !Array.isArray(translation)) {
-    const keys = Object.keys(source).filter(key => !retainedKeys.has(key) &&
+    const keys = Object.keys(source).filter(key => !retainedKeys.has(key) && !(key === 'unit' && path.startsWith('stimuli.report.rows[')) &&
       typeof source[key] !== 'number' && typeof source[key] !== 'boolean')
     if (Object.keys(translation).length === keys.length && keys.every(key => Object.hasOwn(translation, key))) {
       return { ...source, ...Object.fromEntries(keys.map(key => [

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { loadConfig, modes, uuidPattern, versionPattern } from '../server/config.mjs'
 import { databasePaths, StudyStore, validParticipantInformation } from '../server/storage.mjs'
-import { choices } from '../web/flow.mjs'
+import { choices, streamPresentation } from '../web/flow.mjs'
 
 function loadRun(path, mode) {
   const settings = JSON.parse(readFileSync(path, 'utf8'))
@@ -10,7 +10,8 @@ function loadRun(path, mode) {
   const pack = JSON.parse(readFileSync(settings.stimulus_file, 'utf8'))
   const legacy = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.json', import.meta.url), 'utf8'))
   const current = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.1.json', import.meta.url), 'utf8'))
-  const latest = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.2.json', import.meta.url), 'utf8'))
+  const latest = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.3.json', import.meta.url), 'utf8'))
+  const previous = JSON.parse(readFileSync(new URL('../materials/stimuli.ko.v1.2.json', import.meta.url), 'utf8'))
   const revised = Object.hasOwn(pack, 'scenario_prompt') || Object.hasOwn(pack, 'pilot_feedback') ||
     pack.posttest?.some?.(question => question.id === 'scenario_identification')
   const candidate = revised ? current : legacy
@@ -21,8 +22,11 @@ function loadRun(path, mode) {
       settings.withdrawal_policy !== 'erase-keep-enrollment-marker' ||
       !Number.isSafeInteger(settings.target) || settings.target < 1 ||
       !['development_only', 'approved'].includes(pack.release_status)) throw new Error('Invalid run configuration')
+  if (pack.presentation_version !== undefined && pack.presentation_version !== streamPresentation) {
+    throw new Error('Unsupported presentation version')
+  }
   if (pack.release_status === 'approved' && (
-    [legacy, current, latest].some(template => template.stimulus_version === pack.stimulus_version ||
+    [legacy, current, previous, latest].some(template => template.stimulus_version === pack.stimulus_version ||
       template.questionnaire_version === pack.questionnaire_version) ||
     [candidate.notice, pack.notice].includes(settings.consent_notice) ||
     /candidate|example|placeholder/i.test(settings.consent_version)
@@ -52,7 +56,7 @@ function loadRun(path, mode) {
       const base = candidate[group][index]
       if (question.id !== base.id || question.required !== true || typeof question.text !== 'string' ||
           question.type !== base.type || (base.type === 'integer'
-            ? question.min !== base.min
+            ? question.min !== base.min || (pack.presentation_version === streamPresentation && question.max !== 120)
             : JSON.stringify(choices(question, pack.scales).map(([key]) => key)) !==
                 JSON.stringify(choices(base, candidate.scales).map(([key]) => key)))) {
         throw new Error(`Question identifiers, sequence and scoring must match the data contract in ${group}`)

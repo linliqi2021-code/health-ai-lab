@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import { createDemoServer } from '../scripts/demo-server.mjs'
-import { currentPack, currentPosttest, finalPack, fixture, pack, posttest, pretest, prs, screening, testParticipantInformation, version } from './fixture.mjs'
+import { currentPack, currentPosttest, streamPack, fixture, pack, posttest, pretest, prs, screening, testParticipantInformation, version } from './fixture.mjs'
 import { exportRows } from '../server/exports.mjs'
 
 const published = process.argv[2]
@@ -25,9 +25,16 @@ const fit = async page => assert.equal(await page.evaluate(() => {
 async function assertPart(page, state, width) {
   await stage(page, state)
   await fit(page)
+  if (state !== 'completed') assert.ok(await page.locator('[data-action="withdraw_confirm"]').isEnabled())
   if (width === 390 && ['pretest', 'chat_followup'].includes(state)) {
     await page.screenshot({ path: `${artifactDir}/${state}-mobile.png` })
   }
+}
+async function enterScenario(page) {
+  const checkbox = page.locator('[name="scenario_confirmed"]')
+  assert.ok(await page.locator('[data-action="scenario"]').isDisabled())
+  await checkbox.check()
+  await use(page, 'scenario')
 }
 
 try {
@@ -42,9 +49,15 @@ try {
     const styles = {}
     for (const width of [360, 390, 768, 1440]) {
       const condition = width === 390 ? 'B' : 'A'
-      const page = await browser.newPage({ viewport: { width, height: 920 }, reducedMotion: width < 500 ? 'reduce' : 'no-preference' })
+      const page = await browser.newPage({
+        viewport: { width, height: 920 }, reducedMotion: width < 500 ? 'reduce' : 'no-preference',
+        deviceScaleFactor: width === 1440 ? 3 : 1
+      })
       const unexpected = []
       page.on('pageerror', error => errors.push(error.message))
+      page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+      page.on('requestfailed', request => errors.push(request.url()))
+      page.on('response', response => { if (response.status() >= 400) errors.push(response.url()) })
       page.on('request', request => { if (!request.url().startsWith(base) || request.method() !== 'GET') unexpected.push(request.url()) })
       await page.goto(base)
       await fit(page)
@@ -55,6 +68,7 @@ try {
       assert.equal(await page.locator(':checked').count(), 0)
       await submit(page, 'start')
       await stage(page, 'screening')
+      assert.equal(await page.locator('#status').innerText(), streamPack.ui.required)
       const first = page.getByRole('radio', { name: '동의합니다', exact: true })
       await first.focus()
       await page.keyboard.press('Space')
@@ -66,18 +80,30 @@ try {
       }
       await submit(page, 'start')
       await assertPart(page, 'pretest', width)
+      assert.match(await page.locator('.answer-count').innerText(), /^0 \/ 6 /)
       assert.equal(await page.locator('fieldset').count(), 6)
       assert.equal(await page.locator(':checked').count(), 0)
       const minTouch = await page.locator('.choice').evaluateAll(choices => Math.min(...choices.map(node => node.getBoundingClientRect().height)))
       assert.ok(minTouch >= 44)
       await fill(page, pretest)
+      assert.match(await page.locator('.answer-count').innerText(), /^6 \/ 6 /)
       await submit(page, 'pretest')
       await assertPart(page, 'scenario', width)
       assert.equal(await page.locator('.scenario-prompt p').innerText(), currentPack.scenario_prompt)
       assert.equal(await page.locator('main .notice').first().getAttribute('class'), 'notice scenario-prompt')
-      assert.equal(await page.locator('tbody tr').count(), 4)
-      await use(page, 'scenario')
+      assert.equal(await page.locator('main tbody tr').count(), 4)
+      assert.deepEqual(await page.locator('main .report-table .elevated').allTextContents(), ['↑ 48', '상승', '↑ 76', '상승'])
+      if (width === 1440) await page.locator('.report-preview svg').screenshot({ path: `${artifactDir}/report-ko-hd.png` })
+      await use(page, 'open_report')
+      await page.locator('#report-dialog[open]').waitFor()
+      if (width === 390) assert.ok(await page.locator('.report-zoom').evaluate(node => node.scrollWidth > node.clientWidth))
+      await page.keyboard.press('Escape')
+      await enterScenario(page)
       await assertPart(page, 'chat_first_ready', width)
+      assert.equal(await page.locator('.context-review').getAttribute('open'), null)
+      await use(page, 'open_report')
+      await page.locator('#report-dialog[open]').waitFor()
+      await use(page, 'close_report')
       assert.equal(await page.locator('.conversation').innerText(), '')
       assert.equal(await page.locator('textarea,input[type=file],input[type=text]').count(), 0)
       await use(page, 'first')
@@ -102,7 +128,7 @@ try {
         await submit(page, 'start')
         await fill(page, pretest)
         await submit(page, 'pretest')
-        await use(page, 'scenario')
+        await enterScenario(page)
         await use(page, 'first')
         await page.locator('[data-action="first_continue"]').waitFor()
         styles.B = await theme()
@@ -111,11 +137,14 @@ try {
       }
       await use(page, 'first_continue')
       await assertPart(page, 'prs', width)
+      assert.equal(await page.locator('.intro').innerText(), streamPack.prs_intro)
       assert.equal(await page.locator('fieldset').count(), 6)
       assert.equal(await page.locator('[name="scenario_identification"]').count(), 0)
       await fill(page, prs)
       await submit(page, 'prs')
       await assertPart(page, 'chat_followup', width)
+      assert.equal(await page.locator('.composer.second').isVisible(), false)
+      await page.locator('.composer.second').waitFor()
       assert.deepEqual(await page.locator('.disclosure-instructions p').allTextContents(), currentPack.disclosure_hint.split('\n\n'))
       assert.equal(await page.locator('[data-form="disclosure"] button').isDisabled(), true)
       assert.equal(await page.locator(':checked').count(), 0)
@@ -144,6 +173,8 @@ try {
       await fill(page, currentPosttest)
       await submit(page, 'posttest')
       await assertPart(page, 'completed', width)
+      assert.equal(await page.locator('[data-action="withdraw_confirm"]').count(), 0)
+      assert.ok(await page.getByText(streamPack.ui.no_save, { exact: true }).isVisible())
       assert.equal(await page.locator('textarea').count(), 0)
       assert.match(await page.locator('main h1').innerText(), /완료/)
       assert.equal(await page.locator('.demo-strip').isVisible(), true)
@@ -170,6 +201,7 @@ try {
     await viewer.getByText('链接已复制', { exact: true }).waitFor()
     assert.equal(await viewer.evaluate(() => navigator.clipboard.readText()), link)
     await viewer.goto(link)
+    const previewStarted = performance.now()
     await stage(viewer, 'entry')
     assert.equal(await viewer.title(), 'AI 健康信息咨询体验研究')
     assert.equal(await viewer.locator('.demo-strip, [data-language], [data-action^="condition-"]').count(), 0)
@@ -179,8 +211,9 @@ try {
     await submit(viewer, 'start')
     await fill(viewer, pretest)
     await submit(viewer, 'pretest')
-    await use(viewer, 'scenario')
+    await enterScenario(viewer)
     await use(viewer, 'first')
+    await viewer.locator('[data-action="first_continue"]').waitFor()
     const first = viewer.locator('.ai-text').first()
     await first.waitFor()
     const prior = await first.innerText()
@@ -198,13 +231,41 @@ try {
     assert.ok(requests.every(method => method === 'GET'))
     await fit(viewer)
     await viewer.close()
-    console.log('PASS private-looking Chinese participant preview, clipboard, refresh, no submissions')
+    console.log(`PASS Chinese participant preview, clipboard, refresh, no submissions (${Math.round((performance.now() - previewStarted) / 1000)} s automated)`)
+
+    const exitPage = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'no-preference' })
+    await exitPage.goto(new URL('demo/', base).href)
+    await fill(exitPage, { consent: 0 })
+    assert.equal(await exitPage.locator('fieldset:visible').count(), 1)
+    await submit(exitPage, 'start')
+    await stage(exitPage, 'declined')
+    await use(exitPage, 'reset')
+    await fill(exitPage, screening)
+    await submit(exitPage, 'start')
+    await fill(exitPage, pretest)
+    await exitPage.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+    const top = await exitPage.locator('[data-action="withdraw_confirm"]').boundingBox()
+    assert.ok(top.y >= 0 && top.y < 65)
+    await submit(exitPage, 'pretest')
+    await enterScenario(exitPage)
+    await use(exitPage, 'first')
+    await exitPage.locator('.stream-ink p').first().filter({ hasText: /\S/u }).waitFor()
+    assert.equal(await exitPage.locator('[data-action="first_continue"]').count(), 0)
+    await use(exitPage, 'withdraw_confirm')
+    assert.equal(await exitPage.locator('#withdraw-description').innerText(), streamPack.ui.withdraw_body)
+    await use(exitPage, 'withdraw')
+    await stage(exitPage, 'withdrawn')
+    await exitPage.reload()
+    await stage(exitPage, 'withdrawn')
+    assert.ok(await exitPage.getByRole('heading', { name: streamPack.ui.withdrawn_title }).isVisible())
+    await exitPage.close()
+    console.log('PASS decline consent immediately, sticky mobile exit, exit during stream, terminal refresh')
   } finally {
     if (demo) await new Promise(resolve => demo.close(resolve))
   }
 
   const f = await fixture({ secure: false, allowSharedLink: true, assign: () => 'A', runPack: {
-    ...finalPack, release_status: 'approved', stimulus_version: version, questionnaire_version: 'qa-ko-v12',
+    ...streamPack, release_status: 'approved', stimulus_version: version, questionnaire_version: 'qa-ko-v13',
     participant_information: testParticipantInformation
   } })
   try {
@@ -223,7 +284,7 @@ try {
     await stage(page, 'scenario')
     await page.reload()
     await stage(page, 'scenario')
-    await use(page, 'scenario')
+    await enterScenario(page)
     await use(page, 'first')
     await page.locator('[data-action="first_continue"]').waitFor()
     await page.reload()
@@ -278,14 +339,22 @@ try {
     await stage(participant, 'screening')
     assert.match(await participant.locator('main .notice').innerText(), /qa@example.test/)
     await fill(participant, screening)
+    let releaseStart
+    const holdStart = new Promise(resolve => { releaseStart = resolve })
+    await participant.route('**/api/study/main/start', async route => {
+      const accepted = await route.fetch()
+      await holdStart
+      await route.fulfill({ response: accepted })
+    })
     await submit(participant, 'start')
-    await stage(participant, 'pretest')
-    await participant.reload()
-    await stage(participant, 'pretest')
     await use(participant, 'withdraw_confirm')
     await use(participant, 'withdraw')
+    releaseStart()
+    await stage(participant, 'withdrawn')
+    await participant.reload()
     await stage(participant, 'withdrawn')
     assert.equal(exportRows(f.stores.main, version, false).length, 0)
+    assert.equal(f.stores.main.db.prepare("SELECT count(*) AS count FROM participants WHERE status='withdrawn'").get().count, 1)
     await participant.close()
     console.log('PASS F04/F09/F12/S04 — browser study refreshes and offline submit recovery against a temporary database')
   } finally {

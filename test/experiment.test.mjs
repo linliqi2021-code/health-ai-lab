@@ -10,7 +10,7 @@ import { createDemoServer } from '../scripts/demo-server.mjs'
 import { loadConfig } from '../server/config.mjs'
 import { csv, exportRows, participantColumns, summary } from '../server/exports.mjs'
 import { StudyStore } from '../server/storage.mjs'
-import { currentPack, currentPosttest, finalPack, fixture, pack, posttest, pretest, prs, screening, settings, testParticipantInformation, version } from './fixture.mjs'
+import { currentPack, currentPosttest, finalPack, streamPack, fixture, pack, posttest, pretest, prs, screening, settings, testParticipantInformation, version } from './fixture.mjs'
 
 const query = `?mode=pilot&version=${version}`
 const endpoint = (mode, action) => `/api/study/${mode}/${action}`
@@ -39,6 +39,65 @@ async function advance(f, session, actions, mode = 'pilot') {
     assert.deepEqual(refreshed, result)
   }
 }
+
+test('v1.3 preserves experimental items and verifies all four paths, timing events, age and withdrawals', async t => {
+  for (const key of ['screening', 'pretest', 'scales', 'scenario', 'scenario_prompt', 'first_user_message', 'first_reply_opening',
+    'shared_medical_paragraphs', 'prs', 'followup', 'disclosure', 'disclosure_hint', 'pilot_feedback']) {
+    assert.deepEqual(streamPack[key], finalPack[key], key)
+  }
+  assert.deepEqual(streamPack.posttest, finalPack.posttest.map(q => q.id === 'age' ? { ...q, max: 120 } : q))
+  assert.deepEqual(streamPack.report.rows, finalPack.report.rows.map((row, i) => ({ ...row, elevated: i < 2 })))
+  assert.equal(streamPack.questionnaire_version, finalPack.questionnaire_version)
+  let i = 0
+  let time = Date.UTC(2026, 11, 11)
+  const f = await fixture({
+    now: () => time += 15,
+    assign: () => i++ < 2 ? 'A' : 'B',
+    runPack: { ...streamPack, stimulus_version: version, release_status: 'approved', participant_information: testParticipantInformation }
+  })
+  t.after(() => f.close())
+  assert.equal((await check(start(f, f.invite('main'), 'main', { consent: 0 }))).stage, 'declined')
+  assert.equal((await check(start(f, f.invite('main'), 'main', { ...screening, age_eligible: 0 }))).stage, 'ineligible')
+  assert.equal(exportRows(f.stores.main, version, false).length, 0)
+  for (const [condition, choice] of [['A', 1], ['A', 0], ['B', 1], ['B', 0]]) {
+    const mode = 'main'
+    const session = cookie(await start(f, f.invite(mode), mode))
+    await advance(f, session, [['pretest', pretest]], mode)
+    await check(send(f, 'scenario', {}, session, mode), 422)
+    await advance(f, session, [['scenario', { scenario_confirmed: true }], ['first', {}]], mode)
+    const view = await check(get(f, endpoint(mode, 'session'), session))
+    assert.deepEqual(view.reply, [finalPack.first_reply_opening[condition], ...finalPack.shared_medical_paragraphs])
+    await check(send(f, 'first_visible', {}, session, mode), 409)
+    await check(send(f, 'first_continue', {}, session, mode), 409)
+    await advance(f, session, [['first_display_started', {}], ['first_visible', {}], ['first_continue', {}], ['prs', prs]], mode)
+    await check(send(f, 'disclosure', { disclosure_choice: choice }, session, mode), 409)
+    await check(send(f, 'followup_visible', {}, session, mode), 409)
+    await advance(f, session, [['followup_display_started', {}], ['followup_visible', {}]], mode)
+    assert.equal(exportRows(f.stores.main, version, false).at(-1).disclosure_choice, undefined)
+    await advance(f, session, [['disclosure', { disclosure_choice: choice }]], mode)
+    for (const age of [null, '18', 17, 18.5, 121]) {
+      await check(send(f, 'posttest', { ...currentPosttest, age }, session, mode), 422)
+    }
+    const valid = { ...currentPosttest, age: choice === 1 ? 120 : 18 }
+    await advance(f, session, [['posttest', valid], ['posttest', valid]], mode)
+    const row = exportRows(f.stores.main, version, false).at(-1)
+    assert.deepEqual([row.condition, row.disclosure_choice, row.scenario_identification, row.presentation_version], [condition, choice, 4, 'stream-v1'])
+    assert.equal(row.scenario_confirmed, undefined)
+    assert.equal(row.pilot_disclosure_reason, null)
+    const events = exportRows(f.stores.main, version, true).filter(event => event.participant_id === row.participant_id)
+    assert.deepEqual(events.map(event => event.event_type).slice(3), [
+      'scenario_continue', 'first_question_sent', 'first_response_started', 'first_display_started', 'first_response_visible',
+      'first_continued', 'prs_submitted', 'followup_sent', 'followup_display_started', 'followup_visible', 'disclosure_submitted', 'posttest_submitted'
+    ])
+    assert.ok(row.first_response_finished_at < row.prs_submitted_at && row.followup_visible_at < row.disclosure_submitted_at)
+    console.log(`PASS V1.3 server main condition ${condition}, disclosure ${choice}`)
+  }
+  const session = cookie(await start(f, f.invite('main'), 'main'))
+  assert.equal(exportRows(f.stores.main, version, false).at(-1).status, 'in_progress')
+  assert.equal((await check(send(f, 'withdraw', {}, session, 'main'))).stage, 'withdrawn')
+  await check(send(f, 'pretest', pretest, session, 'main'), 401)
+  assert.equal(exportRows(f.stores.main, version, false).length, 4)
+})
 
 test('F01/F02/F03/F04/F05/F07/F08/F09/F10/F11/F12/F15 — complete transactional study paths', async t => {
   let now = Date.UTC(2026, 11, 1)
@@ -354,7 +413,7 @@ test('SQLite study v1 migration preserves active sessions, relationships, and bl
 
   const store = new StudyStore(file, 'pilot', 'test-only-key')
   try {
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 2)
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 3)
     assert.equal(store.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1)
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), [])
     assert.equal(store.db.prepare('SELECT request_key FROM receipts').get().request_key, 'legacy-request')

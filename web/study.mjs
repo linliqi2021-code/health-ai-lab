@@ -6,7 +6,7 @@ const shared = /^\/study\/?$/.test(location.pathname)
 const mode = shared ? 'main' : location.pathname.split('/').at(-1)
 const api = `/api/study/${mode}`
 let invite = new URLSearchParams(location.hash.slice(1)).get('invite')
-let last
+const requestKeys = new Map()
 
 async function request(action, payload, key) {
   const options = payload === undefined ? {} : {
@@ -21,10 +21,16 @@ async function request(action, payload, key) {
 
 async function run() {
   let initial = await request('session')
+  const terminal = history.state?.studyTerminal
+  if (['closed', 'invalid_invite'].includes(initial.stage) && ['withdrawn', 'declined', 'ineligible'].includes(terminal)) {
+    return mountStudy(root, { initial: { ...initial, stage: terminal } })
+  }
   if (initial.stage === 'invalid_invite' && invite) initial = await request('gate', { invite })
   if (initial.stage === 'invalid_invite' && shared && !invite) initial = await request('gate', {})
   const screening = initial.stage === 'screening' ? initial : null
   let started = !screening
+  let pendingStart
+  let uncertainStart = false
   if (screening && mode === 'main') initial = { ...screening, stage: 'entry', entry: participantCopy.ko }
   if (!screening && initial.stage !== 'invalid_invite' && location.hash) {
     history.replaceState(null, '', location.pathname)
@@ -34,21 +40,45 @@ async function run() {
     initial,
     async action(action, values) {
       if (action === 'enter') return screening
-      if (action === 'withdraw' && !started) {
-        history.replaceState(null, '', location.pathname)
-        invite = null
-        return { ...initial, stage: 'withdrawn' }
+      if (action === 'withdraw') {
+        await pendingStart?.catch(() => undefined)
+        if (uncertainStart) {
+          const session = await request('session')
+          if (['closed', 'invalid_invite'].includes(session.stage)) throw new Error('Enrollment status could not be confirmed')
+          started = true
+          uncertainStart = false
+        }
+        if (!started) {
+          history.replaceState({ studyTerminal: 'withdrawn' }, '', location.pathname)
+          invite = null
+          return { ...initial, stage: 'withdrawn' }
+        }
       }
       if (action === 'start') {
-        const current = await request('start', shared && !invite ? { answers: values } : { invite, answers: values })
-        started = true
-        history.replaceState(null, '', location.pathname)
-        invite = null
-        return current
+        pendingStart = (async () => {
+          uncertainStart = true
+          const current = await request('start', shared && !invite ? { answers: values } : { invite, answers: values })
+          started = !['declined', 'ineligible'].includes(current.stage)
+          uncertainStart = false
+          history.replaceState(started ? null : { studyTerminal: current.stage }, '', location.pathname)
+          invite = null
+          return current
+        })()
+        try {
+          return await pendingStart
+        } finally {
+          pendingStart = undefined
+        }
       }
       const signature = JSON.stringify([action, values])
-      if (last?.signature !== signature) last = { signature, key: crypto.randomUUID() }
-      const current = await request(action, values, last.key)
+      if (!requestKeys.has(signature)) requestKeys.set(signature, crypto.randomUUID())
+      const current = await request(action, values, requestKeys.get(signature))
+      if (action === 'withdraw') {
+        history.replaceState({ studyTerminal: 'withdrawn' }, '', location.pathname)
+        requestKeys.clear()
+      } else {
+        requestKeys.delete(signature)
+      }
       return { ...initial, ...current }
     }
   })

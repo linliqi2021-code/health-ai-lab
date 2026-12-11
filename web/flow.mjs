@@ -4,6 +4,7 @@ export const stages = [
 ]
 
 export const pilotFeedbackLimit = 500
+export const streamPresentation = 'stream-v1'
 export const pilotFeedbackFields = {
   pilot_disclosure_reason: 'question',
   pilot_purpose_guess: 'purpose_question'
@@ -30,9 +31,11 @@ export const transitions = {
   pretest: ['pretest', 'scenario'],
   scenario: ['scenario', 'chat_first_ready'],
   first: ['chat_first_ready', 'chat_first_pending'],
+  first_display_started: ['chat_first_pending', 'chat_first_pending'],
   first_visible: ['chat_first_pending', 'chat_first_pending'],
   first_continue: ['chat_first_pending', 'prs'],
   prs: ['prs', 'chat_followup'],
+  followup_display_started: ['chat_followup', 'chat_followup'],
   followup_visible: ['chat_followup', 'chat_followup'],
   disclosure: ['chat_followup', 'posttest'],
   posttest: ['posttest', 'completed'],
@@ -59,7 +62,7 @@ export function validAnswers(questions, values, scales) {
   return questions.every(question => {
     if (!Object.hasOwn(values, question.id)) return false
     const value = values[question.id]
-    if (question.type === 'integer') return Number.isSafeInteger(value) && value >= question.min
+    if (question.type === 'integer') return Number.isSafeInteger(value) && value >= question.min && value <= (question.max ?? Infinity)
     return choices(question, scales).some(([option]) => value === option)
   })
 }
@@ -73,19 +76,25 @@ export function screenOutcome(values) {
   return Object.values(values).every(value => value === 1) ? 'pretest' : 'ineligible'
 }
 
+export function validScreening(questions, values, scales) {
+  return values?.consent === 0 && Object.keys(values).length === 1 || validAnswers(questions, values, scales)
+}
+
 export function stageContent(pack, stage, condition, consentNotice = pack.notice, presentation = {}) {
-  const content = { brand: pack.brand, title: pack.title, ui: pack.ui, stage }
+  const content = { brand: pack.brand, title: pack.title, ui: pack.ui, stage, stream: pack.presentation_version === streamPresentation }
   if (stage === 'screening') return { ...content, notice: consentNotice, questions: pack.screening }
   if (stage === 'pretest') return {
     ...content, intro: pack.pretest_intro, descriptions: pack.orientation_description,
     questions: pack.pretest, scales: { orientation7: pack.scales.orientation7, agreement7: pack.scales.agreement7 }
   }
   if (stage === 'scenario') return { ...content, scenarioPrompt: pack.scenario_prompt, scenario: pack.scenario, report: pack.report }
-  if (stage === 'chat_first_ready') return { ...content, report: pack.report, user: pack.first_user_message }
+  if (stage.startsWith('chat_')) Object.assign(content, {
+    report: pack.report, user: pack.first_user_message, scenario: pack.scenario
+  })
   if (stage === 'chat_first_pending' || stage === 'chat_followup') {
     Object.assign(content, {
-      report: pack.report, user: pack.first_user_message, reply: firstReply(pack, condition),
-      replyReady: Boolean(presentation.firstVisible)
+      reply: firstReply(pack, condition), replyReady: Boolean(presentation.firstVisible),
+      displayStarted: Boolean(presentation.firstDisplayStarted)
     })
   }
   if (stage === 'prs') Object.assign(content, {
@@ -93,7 +102,7 @@ export function stageContent(pack, stage, condition, consentNotice = pack.notice
   })
   if (stage === 'chat_followup') Object.assign(content, {
     followup: pack.followup, hint: pack.disclosure_hint, questions: [pack.disclosure],
-    visible: Boolean(presentation.followupVisible)
+    visible: Boolean(presentation.followupVisible), displayStarted: Boolean(presentation.followupDisplayStarted)
   })
   if (stage === 'posttest') Object.assign(content, {
     questions: pack.posttest, scales: {

@@ -172,14 +172,17 @@ if (isHome) {
     async action(action, values) {
       if (action === 'enter' && demo.stage === 'entry') demo.stage = 'screening'
       else if (action === 'start') demo.stage = screenOutcome(values)
-      else if (action === 'withdraw') demo.stage = 'withdrawn'
+      else if (action === 'withdraw') demo = { ...pristine, stage: 'withdrawn', condition: preview ? null : demo.condition }
       else {
         const [from, to] = transitions[action]
         if (demo.stage !== from) throw new Error('Unexpected stage')
+        if (action === 'scenario' && values.scenario_confirmed !== true) throw new Error('Reading confirmation required')
         demo.stage = to
         if (preview && action === 'pretest') demo.condition = crypto.getRandomValues(new Uint8Array(1))[0] % 2 ? 'B' : 'A'
         if (action === 'first_visible') demo.firstVisible = true
+        if (action === 'first_display_started') demo.firstDisplayStarted = true
         if (action === 'followup_visible') demo.followupVisible = true
+        if (action === 'followup_display_started') demo.followupDisplayStarted = true
       }
       save()
       return snapshot()

@@ -28,6 +28,8 @@ h1:focus { outline: none; }
 h2 { font-size: 1.2rem; letter-spacing: -.035em; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-height: 4.2rem; padding: .45rem max(1rem, calc((100% - 1120px) / 2)); border-bottom: 1px solid var(--line); }
 .topbar.full { min-height: 4.9rem; }
+.study-topbar { position: sticky; top: 0; z-index: 2; background: #fff; }
+.study-topbar .button { min-height: 44px; }
 .brand { display: flex; align-items: center; gap: .66rem; color: #172b31; font-weight: 750; white-space: nowrap; letter-spacing: -.035em; }
 .topnote { color: var(--muted); font-size: .86rem; }
 .home-options, .demo-options { display: flex; align-items: center; flex-wrap: wrap; gap: .2rem .65rem; }
@@ -119,6 +121,30 @@ table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: .54rem .36rem; border-bottom: 1px solid var(--line); }
 .report th { font-weight: 680; }
 .report .muted { margin-top: .6rem; }
+.scenario-report { max-width: 29rem; margin: 1.35rem auto; }
+.report-preview { width: 100%; display: grid; gap: .65rem; text-align: center; padding: .65rem; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; cursor: zoom-in; }
+.report-preview span { padding-block: .3rem; font-weight: 650; }
+.report-paper { display: block; width: 100%; height: auto; border: 1px solid var(--line); background: #fff; }
+.report-paper-note { color: #394248; margin: 0; font-size: 20px; line-height: 1.5; }
+.report-table { padding-block: .2rem; }
+.report-table table { table-layout: fixed; font-size: clamp(.69rem, 3.3vw, .9rem); }
+.report-table th, .report-table td { overflow-wrap: anywhere; padding-inline: .22rem; }
+.report-table thead th:first-child { width: 28%; }
+.report-table thead th:last-child { width: 13%; }
+.report-table .elevated { color: #9c3038; font-weight: 700; }
+.reading-check { margin-top: 1rem; }
+.report-attachment { display: flex; align-items: center; max-width: 100%; gap: .7rem; text-align: start; min-height: 48px; color: var(--ink); background: #fff; padding: .55rem .75rem; border: 1px solid var(--line); border-radius: .65rem; cursor: zoom-in; }
+.report-attachment small { display: block; color: var(--muted); }
+.context-review { margin: 0 0 1rem; color: var(--muted); }
+.context-review summary { cursor: pointer; min-height: 44px; display: list-item; align-content: center; }
+.context-review p { margin-block: .65rem; }
+.answer-count { margin: 1rem 0 .45rem; font-variant-numeric: tabular-nums; }
+.stream-box { display: grid; min-width: 0; }
+.stream-box > * { grid-area: 1 / 1; }
+.stream-sizer { visibility: hidden; }
+.stream-ink p:empty { margin: 0; }
+.stream-status { align-self: start; }
+[hidden] { display: none !important; }
 .muted { color: var(--muted); font-size: .89rem; }
 .chat-title { display: flex; align-items: center; gap: .65rem; margin-bottom: 1.35rem; }
 .chat-title h1 { font-size: 1.5rem; }
@@ -134,6 +160,8 @@ th, td { padding: .54rem .36rem; border-bottom: 1px solid var(--line); }
 .chat-ai { padding: 0 .25rem 1rem 0; }
 .chat-ai header { display: flex; gap: .58rem; align-items: center; margin-bottom: .65rem; }
 .ai-text p + p { margin-top: .8rem; }
+.stream-sizer p + p, .stream-ink p + p:not(:empty) { margin-top: .8rem; }
+.study-shell :is(input, button, summary) { scroll-margin-top: 5rem; scroll-margin-bottom: 1rem; }
 .followup { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 1.1rem; }
 .terminal { padding: 1.7rem 0 2rem; }
 .terminal h1 { margin: .8rem 0 1.2rem; }
@@ -142,6 +170,11 @@ th, td { padding: .54rem .36rem; border-bottom: 1px solid var(--line); }
 dialog { max-width: min(26rem, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); padding: 0; }
 dialog::backdrop { background: #17283366; }
 .dialog-inner { padding: 1.3rem; }
+.report-dialog { width: min(52rem, calc(100vw - 1.5rem)); max-width: none; max-height: calc(100dvh - 1.5rem); }
+.report-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; background: #fff; padding: .6rem .8rem; border-bottom: 1px solid var(--line); }
+.report-dialog-header h2 { font-size: 1rem; margin: 0; }
+.report-zoom { max-height: calc(100dvh - 6rem); overflow: auto; background: var(--surface); }
+.report-zoom .report-paper { min-width: 680px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .admin-shell { width: min(1120px, calc(100% - 2rem)); margin: 2rem auto; }
 .admin-filters, .admin-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; margin: 1rem 0; }
